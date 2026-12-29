@@ -1,12 +1,7 @@
 # Windows x64, rustup stable GNU and the Qt MinGW kit. Environment changes
 # apply to this invocation only. Pass cargo arguments or run with no arguments.
 $ErrorActionPreference = 'Stop'
-$tools = if ($env:TWINSCP_TOOLS) { $env:TWINSCP_TOOLS } else { 'C:\Tools\TwinSCP' }
-$qt = Join-Path $tools 'Qt\6.8.3\mingw_64\bin'
-$mingw = Join-Path $tools 'Qt\Tools\mingw1310_64\bin'
-if (!(Test-Path "$qt\qmake.exe") -or !(Test-Path "$mingw\g++.exe")) {
-    throw "Qt 6.8.3 / MinGW 13.1 not found in $tools. See README.md."
-}
+. "$PSScriptRoot\windows\tools.ps1"
 
 # GCC 13 cannot resolve non-ASCII paths to the Rust libraries on Windows.
 # Use local directory junctions without copying or moving the user's SDK.

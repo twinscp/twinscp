@@ -14,6 +14,8 @@ TwinSCP написан на Rust и использует CXX-Qt и Qt Quick. Д�
 .\scripts\rust.ps1
 ```
 
+Для сборки [переносимого ZIP для Windows x64](rust/README.md#релиз-для-windows-x64) выполните `.\scripts\release.ps1 -SmokeTest`. Архив и контрольная сумма SHA-256 появятся в `target\dist`.
+
 На Linux и macOS используйте `cargo run --locked -p twinscp`. Собранный `twinscp` можно запускать из другого каталога при наличии библиотек и плагинов Qt. Существующие профили и настройки используются без конвертации.
 
 ## Сессии
