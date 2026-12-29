@@ -19,7 +19,7 @@ from ui.commander_pane import file_date, file_size
 from ui.main_window import Job, SessionJobs
 from ui.native_dialogs import native_executable, native_process
 from ui.native_manager import ManagerHost
-from ui.settings_dialog import SettingsDialog, load_preferences
+from ui.native_storage import edit_preferences, load_preferences
 
 
 def encode(value):
@@ -290,18 +290,23 @@ class WorkspaceHost(QWidget):
                   fitImage=prefs.fit_image, retentionDays=prefs.retention_days)
 
     def configure(self, parent, *, proxy=False):
-        dialog = SettingsDialog(self.settings, self.settings_path, parent)
-        if proxy:
-            dialog.nav.setCurrentRow(dialog.proxy_index)
-        accepted = dialog.exec()
-        if accepted:
-            self.settings = dialog.settings
-            self.publish_settings()
-            for page in self.pages.values():
-                page.apply_settings(self.settings)
-            self.settings_changed.emit()
-        dialog.deleteLater()
-        return bool(accepted)
+        owner = object()
+        self.block(owner, True)
+        try:
+            settings = edit_preferences(self.settings_path, self.settings, proxy)
+        except OSError as exc:
+            QMessageBox.warning(parent, "Настройки", str(exc))
+            return False
+        finally:
+            self.block(owner, False)
+        if settings is None:
+            return False
+        self.settings = settings
+        self.publish_settings()
+        for page in self.pages.values():
+            page.apply_settings(self.settings)
+        self.settings_changed.emit()
+        return True
 
     def manager(self):
         self.block(self, True)

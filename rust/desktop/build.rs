@@ -16,6 +16,10 @@ fn main() {
             .qml_file("qml/SessionManager.qml")
             .qml_file("qml/Workspace.qml")
             .qml_file("qml/Viewer.qml")
+            .qml_file("qml/Preferences.qml")
+            .qml_file("qml/PreferencesPage.qml")
+            .qml_file("qml/PreferenceSection.qml")
+            .qml_file("qml/ProxyPreferences.qml")
             .qml_file("qml/SessionStrip.qml")
             .qml_file("qml/SessionPanels.qml")
             .qml_file("qml/FilePane.qml")
@@ -27,6 +31,11 @@ fn main() {
     .qt_module("Network")
     .qt_module("Quick")
     .qrc("controls.qrc")
-    .files(["src/bridge.rs", "src/commander.rs", "src/viewer.rs"])
+    .files([
+        "src/bridge.rs",
+        "src/commander.rs",
+        "src/viewer.rs",
+        "src/preferences.rs",
+    ])
     .build();
 }

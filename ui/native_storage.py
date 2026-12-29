@@ -1,25 +1,27 @@
-"""Small adapters for Widgets code while Rust owns both JSON files."""
+"""Run Rust preferences and storage requests over private QProcess pipes."""
 import json
 from dataclasses import asdict
 
 from PySide6.QtCore import QEventLoop, QProcess, QTimer
+from PySide6.QtWidgets import QMessageBox
 
 from core.session_store import CONFIG
 from core.settings import ConnectionDefaults, Settings
 from ui.native_dialogs import native_executable, native_process
 
 
-def storage(op, path, **params):
+def _call(mode, request, *, timeout=True):
     loop = QEventLoop()
     process = native_process(loop)
     process.finished.connect(loop.quit)
     process.errorOccurred.connect(loop.quit)
     timer = QTimer(loop, singleShot=True)
     timer.timeout.connect(loop.quit)
-    process.start(native_executable(), ["--storage"])
-    process.write(json.dumps(dict(op=op, path=str(path), **params), ensure_ascii=False).encode())
+    process.start(native_executable(), [mode])
+    process.write(json.dumps(request, ensure_ascii=False).encode())
     process.closeWriteChannel()
-    timer.start(30000)
+    if timeout:
+        timer.start(30000)
     if process.state() != QProcess.NotRunning:
         # Keep paints and worker completions running, serialize user edits.
         loop.exec(QEventLoop.ExcludeUserInputEvents)
@@ -39,9 +41,30 @@ def storage(op, path, **params):
         raise OSError("Недопустимый ответ хранилища TwinSCP.") from exc
 
 
-def read_settings(path):
-    data = storage("load", path)
+def storage(op, path, **params):
+    return _call("--storage", dict(op=op, path=str(path), **params))
+
+
+def _settings(data):
     return Settings(defaults=ConnectionDefaults(**data.pop("defaults")), **data)
+
+
+def load_preferences(path, parent):
+    # Unlocking a system keychain can require interaction.
+    result = _call("--storage", dict(op="preferences", path=str(path)), timeout=False)
+    if result["warning"]:
+        QMessageBox.warning(parent, "Прокси", result["warning"])
+    return _settings(result["settings"])
+
+
+def edit_preferences(path, settings, proxy):
+    request = dict(path=str(path), settings=asdict(settings), proxy=proxy)
+    data = _call("--preferences", request, timeout=False)
+    return _settings(data) if data is not None else None
+
+
+def read_settings(path):
+    return _settings(storage("load", path))
 
 
 def write_settings(path, settings):

@@ -14,6 +14,7 @@ mod scp;
 mod ssh;
 mod workspace;
 
+pub use launcher::valid_editor;
 pub use workspace::expire_copies;
 
 use anyhow::{Context, Result, ensure};
@@ -27,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Session {
     protocol: String,
     host: String,
@@ -51,6 +52,65 @@ struct Session {
     proxy_port: u16,
     proxy_user: String,
     proxy_password: String,
+}
+
+/// Test just the tunnel from an unsaved preferences draft. This is run on
+/// a dedicated worker and never authenticates against the destination.
+///
+/// # Errors
+/// Returns a validation, connection or proxy negotiation error.
+pub fn probe_proxy(input: Value) -> Result<u128> {
+    #[derive(Deserialize)]
+    struct Probe {
+        host: String,
+        port: u16,
+        proxy: String,
+        proxy_host: String,
+        proxy_port: u16,
+        proxy_user: String,
+        proxy_password: String,
+    }
+    let probe: Probe = serde_json::from_value(input)?;
+    ensure!(
+        matches!(probe.proxy.as_str(), "SOCKS4" | "SOCKS5" | "HTTP"),
+        "Укажите прокси."
+    );
+    let host = probe.host.trim();
+    let invalid = "Укажите имя хоста или IP-адрес без схемы и порта.";
+    let host = if host.contains(':') {
+        host.strip_prefix('[')
+            .unwrap_or(host)
+            .trim_end_matches(']')
+            .parse::<std::net::Ipv6Addr>()
+            .context(invalid)?
+            .to_string()
+    } else {
+        ensure!(
+            !host.is_empty()
+                && !host
+                    .chars()
+                    .any(|c| c.is_whitespace() || "/@?#[]".contains(c)),
+            "{invalid}"
+        );
+        host.to_owned()
+    };
+    let session = Session {
+        host,
+        port: probe.port,
+        proxy: probe.proxy,
+        proxy_host: probe.proxy_host.trim().into(),
+        proxy_port: probe.proxy_port,
+        proxy_user: probe.proxy_user.trim().into(),
+        proxy_password: probe.proxy_password,
+        timeout: 10,
+        ..Session::default()
+    };
+    let start = Instant::now();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(route::connect(&session, session.port))?;
+    Ok(start.elapsed().as_millis())
 }
 
 impl Session {

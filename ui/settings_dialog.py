@@ -13,12 +13,9 @@ from PySide6.QtWidgets import (
 )
 
 from core.proxy import probe_proxy
-from core.native_transport import probe_tunnel
 from core.session_store import DEFAULT_PORTS, MAX_CHANNELS, TLS_MODES, default_port
 from core.settings import ConnectionDefaults, Settings
 from ui.connection_form import AUTH_METHODS, port_field, row, timeout_field
-from ui.native_dialogs import native_executable
-from ui.native_storage import read_settings, write_settings
 from ui.worker import Events, Task
 
 PROXY_SERVICE = "twinscp-proxy"
@@ -46,7 +43,7 @@ def section_icon(name, palette):
 
 
 def load_preferences(path, parent):
-    settings = read_settings(path) if native_executable() else Settings.load(path)
+    settings = Settings.load(path)
     if settings.proxy_remember:
         try:
             password = keyring.get_password(PROXY_SERVICE, settings.proxy_account)
@@ -361,8 +358,7 @@ class SettingsDialog(QDialog):
             self.test_host.setFocus()
             self.test_result.setText("Укажите имя хоста или IP-адрес без схемы и порта.")
             return
-        probe = partial(probe_tunnel, native_executable()) if native_executable() else probe_proxy
-        work = partial(probe, self.values(), host, self.test_port.value())
+        work = partial(probe_proxy, self.values(), host, self.test_port.value())
         self.test_proxy.setEnabled(False)
         self.test_proxy.setText("Проверка…")
         self.test_result.clear()
@@ -532,10 +528,7 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, "Системное хранилище", str(exc))
                 return
         try:
-            if native_executable():
-                write_settings(self.path, settings)
-            else:
-                settings.save(self.path)
+            settings.save(self.path)
         except (ValueError, OSError) as exc:
             if update_secret:
                 try:

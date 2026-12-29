@@ -1,7 +1,6 @@
 """Services still owned by the Widgets process during the Rust migration."""
 import json
 
-import keyring
 from PySide6.QtCore import QObject, QProcess, QThreadPool, Slot
 from PySide6.QtWidgets import QMessageBox
 
@@ -13,75 +12,10 @@ from ui.session_manager import confirm_host
 from ui.worker import Events, Task
 
 
-class Credentials:
-    """Stage system keyring changes until the Rust file replacement succeeds."""
-
-    def __init__(self, memory):
-        self.memory = memory
-        self.previous = {}
-        self.changes = []
-
-    def read(self, sid, auth, remember):
-        values = self.memory.get(sid, {}).copy()
-        if remember:
-            key = "password" if auth == "password" else "passphrase"
-            values[key] = keyring.get_password("twinscp", sid) or ""
-        return values
-
-    def prepare(self, changes):
-        try:
-            self.changes = changes
-            for change in changes:
-                sid = change["id"]
-                if not (change["old"] or change.get("remember")):
-                    continue
-                old = keyring.get_password("twinscp", sid)
-                if change.get("remember"):
-                    secrets = change["secrets"]
-                    keyring.set_password("twinscp", sid, secrets["password"] or secrets["passphrase"])
-                elif old is not None:
-                    keyring.delete_password("twinscp", sid)
-                else:
-                    continue
-                self.previous[sid] = old
-        except Exception:
-            self.rollback()
-            raise
-
-    def rollback(self):
-        errors = []
-        for sid, value in self.previous.items():
-            try:
-                if value is None:
-                    keyring.delete_password("twinscp", sid)
-                else:
-                    keyring.set_password("twinscp", sid, value)
-            except Exception as exc:
-                errors.append(str(exc))
-        self.previous.clear()
-        self.changes.clear()
-        if errors:
-            raise OSError("Не удалось восстановить системное хранилище. " + "\n".join(errors))
-
-    def commit(self):
-        for change in self.changes:
-            sid = change["id"]
-            self.memory.pop(sid, None)
-            if "secrets" in change:
-                values = change["secrets"]
-                if change["remember"]:
-                    values = {"proxy_password": values["proxy_password"]}
-                if any(values.values()):
-                    self.memory[sid] = values
-        self.previous.clear()
-        self.changes.clear()
-
-
 class ManagerHost(QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.credentials = Credentials(window.store.memory)
         self.session = None
         self.probe = None
         self.process = native_process(self)
@@ -107,14 +41,16 @@ class ManagerHost(QObject):
                     self.reply(str(self.window.store.path))
                 elif op == "settings":
                     self.reply(self.window.configure(self.window, proxy=message["proxy"]))
-                elif op == "credentials":
-                    self.reply(self.credentials.read(message["id"], message["auth"], message["remember"]))
-                elif op == "prepare":
-                    self.reply(self.credentials.prepare(message["changes"]))
-                elif op == "commit":
-                    self.reply(self.credentials.commit())
-                elif op == "rollback":
-                    self.reply(self.credentials.rollback())
+                elif op == "recall":
+                    self.reply(self.window.store.memory.get(message["id"], {}))
+                elif op == "cache":
+                    memory = self.window.store.memory
+                    for sid, value in message["edits"].items():
+                        if value is None:
+                            memory.pop(sid, None)
+                        else:
+                            memory[sid] = value
+                    self.reply()
                 elif op == "probe":
                     self.probe = NativeTransport(Session(**message["session"]), self.window.settings,
                                                  native_executable())
@@ -163,10 +99,6 @@ class ManagerHost(QObject):
         window.setEnabled(True)
         window.activateWindow()
         if code or status != QProcess.NormalExit:
-            try:
-                self.credentials.rollback()
-            except OSError as exc:
-                QMessageBox.warning(window, "Системное хранилище", str(exc))
             QMessageBox.warning(window, "TwinSCP", "Не удалось открыть менеджер сессий Rust/Qt.")
             self.session = None
         window.manager_finished(self.session)

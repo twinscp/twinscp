@@ -1,5 +1,5 @@
-//! Session manager commands. The host provides the OS keyring, network clients
-//! and the existing application preferences window over a private pipe.
+//! The manager worker owns file and keyring changes. The host retains only
+//! the session-only cache between separate manager windows.
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     storage::{Session, Settings, Store, valid_proxy},
+    vault::{self, SESSIONS, Vault},
     winscp,
 };
 
@@ -253,14 +254,22 @@ impl Store {
     }
 }
 
+struct Change {
+    id: String,
+    old: bool,
+    remember: bool,
+    secrets: Secrets,
+}
+
 #[derive(Default)]
-pub struct Manager {
+pub struct Manager<V> {
+    vault: V,
     path: PathBuf,
     settings: Settings,
     store: Store,
 }
 
-impl Manager {
+impl<V: Vault> Manager<V> {
     fn template(&self, folder: &str) -> Result<Value> {
         let mut defaults = self.settings.defaults.clone();
         defaults.resolve_port();
@@ -294,16 +303,20 @@ impl Manager {
             out["form"] = self.template(folder)?;
         } else {
             let row = self.store.find(id)?;
-            let credentials = host(
-                json!({"op":"credentials","id":id,"auth":row.connection.auth,"remember":row.remember}),
-            );
-            let secrets = match credentials.and_then(|v| Ok(serde_json::from_value(v)?)) {
-                Ok(data) => data,
-                Err(e) => {
-                    out["message"] = e.to_string().into();
-                    Secrets::default()
+            let mut secrets: Secrets =
+                serde_json::from_value(host(json!({"op":"recall","id":id}))?)?;
+            if row.remember {
+                let target = if row.connection.auth == "password" {
+                    &mut secrets.password
+                } else {
+                    &mut secrets.passphrase
+                };
+                match self.vault.get(SESSIONS, id) {
+                    Ok(Some(value)) => *target = value,
+                    Ok(None) => out["message"] = "Пароль не найден в системном хранилище.".into(),
+                    Err(e) => out["message"] = format!("Системное хранилище. {e:#}").into(),
                 }
-            };
+            }
             out["form"] = serde_json::to_value(Form {
                 profile: row.clone(),
                 secrets,
@@ -312,20 +325,31 @@ impl Manager {
         Ok(out)
     }
 
-    fn commit(&mut self, mut next: Store, host: &mut Host, changes: &Value) -> Result<()> {
+    fn commit(&mut self, mut next: Store, host: &mut Host, changes: Vec<Change>) -> Result<()> {
         next.parents();
-        if !changes.is_null() {
-            host(json!({"op":"prepare","changes":changes}))?;
-        }
-        if let Err(e) = next.save(&self.path) {
-            if !changes.is_null() {
-                host(json!({"op":"rollback"}))?;
-            }
-            return Err(e);
-        }
+        let updates = changes.iter().filter(|c| c.old || c.remember).map(|c| {
+            let password = if c.secrets.password.is_empty() {
+                &c.secrets.passphrase
+            } else {
+                &c.secrets.password
+            };
+            (c.id.as_str(), c.remember.then_some(password.as_str()))
+        });
+        vault::commit(&self.vault, SESSIONS, updates, || next.save(&self.path))?;
         self.store = next;
-        if !changes.is_null() {
-            host(json!({"op":"commit"}))?;
+        if !changes.is_empty() {
+            let mut cache = BTreeMap::new();
+            for mut c in changes {
+                if c.remember {
+                    c.secrets.password.clear();
+                    c.secrets.passphrase.clear();
+                }
+                let keep = !c.secrets.password.is_empty()
+                    || !c.secrets.passphrase.is_empty()
+                    || !c.secrets.proxy_password.is_empty();
+                cache.insert(c.id, keep.then_some(c.secrets));
+            }
+            host(json!({"op":"cache","edits":cache}))?;
         }
         Ok(())
     }
@@ -344,13 +368,18 @@ impl Manager {
         let mut next = self.store.clone();
         let id = p.id.clone();
         let old = self.store.find(&id).is_ok_and(|s| s.remember);
-        let change = json!([{"id":id,"old":old,"remember":p.remember,"secrets":form.secrets}]);
+        let change = Change {
+            id: id.clone(),
+            old,
+            remember: p.remember,
+            secrets: form.secrets,
+        };
         if let Some(row) = next.sessions.iter_mut().find(|row| row.id == id) {
             *row = p;
         } else {
             next.sessions.push(p);
         }
-        self.commit(next, host, &change)?;
+        self.commit(next, host, vec![change])?;
         self.select(host, &id, "", true)
     }
 
@@ -370,11 +399,16 @@ impl Manager {
                 s.id == id
             };
             if remove {
-                changes.push(json!({"id":s.id,"old":s.remember}));
+                changes.push(Change {
+                    id: s.id.clone(),
+                    old: s.remember,
+                    remember: false,
+                    secrets: Secrets::default(),
+                });
             }
             !remove
         });
-        self.commit(next, host, &Value::Array(changes))?;
+        self.commit(next, host, changes)?;
         self.select(host, "", "", true)
     }
 
@@ -409,7 +443,7 @@ impl Manager {
             next.unique(serde_json::from_value(row)?);
         }
         let mut out = if let Some(id) = first {
-            self.commit(next, host, &Value::Null)?;
+            self.commit(next, host, vec![])?;
             self.select(host, &id, "", true)?
         } else {
             json!({})
@@ -444,7 +478,7 @@ impl Manager {
             } => {
                 let mut next = self.store.clone();
                 let path = next.folder(&folder, &name, rename)?;
-                self.commit(next, host, &Value::Null)?;
+                self.commit(next, host, vec![])?;
                 self.select(host, "", &path, true)
             }
             Command::Clone { id } => {
@@ -456,7 +490,7 @@ impl Manager {
                 row.last_remote.clear();
                 let focus = row.id.clone();
                 next.unique(row);
-                self.commit(next, host, &Value::Null)?;
+                self.commit(next, host, vec![])?;
                 self.select(host, &focus, "", true)
             }
             Command::Delete { id, folder } => self.delete(host, &id, &folder),

@@ -6,6 +6,8 @@ SpinBox {
     id: number
     property bool seconds: false
     property bool automatic: false
+    property string zeroText: qsTr("Автоматически")
+    property string suffix: seconds ? qsTr(" с") : ""
     editable: true
     from: automatic ? 0 : 1
     to: 65535
@@ -13,8 +15,8 @@ SpinBox {
     Layout.preferredHeight: 30
     textFromValue: function(n, locale) {
         if (number.automatic && !n)
-            return qsTr("Автоматически");
-        return n.toString() + (number.seconds ? qsTr(" с") : "");
+            return number.zeroText;
+        return n.toString() + number.suffix;
     }
     valueFromText: function(text, locale) {
         const n = parseInt(text, 10);

@@ -93,7 +93,8 @@ impl ffi::ManagerModel {
             let worker = std::thread::Builder::new()
                 .name("sessions".into())
                 .spawn(move || {
-                    let mut manager = twinscp_core::manager::Manager::default();
+                    let mut manager =
+                        twinscp_core::manager::Manager::<crate::NativeVault>::default();
                     for input in rx {
                         let result = serde_json::from_str(&input)
                             .map_err(anyhow::Error::from)

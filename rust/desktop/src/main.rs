@@ -1,5 +1,6 @@
 mod bridge;
 mod commander;
+mod preferences;
 mod viewer;
 
 use std::{
@@ -16,6 +17,7 @@ use bridge::{CHOICE, Choice};
 use cxx_qt_lib::{QGuiApplication, QMap, QQmlApplicationEngine, QString, QUrl, QVariant};
 use serde::{Deserialize, Serialize};
 use twinscp_core::{permissions::Mode, winscp};
+use twinscp_vault::System as NativeVault;
 
 fn host(request: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     use std::io::Write;
@@ -130,9 +132,28 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             )?;
             return Ok(ExitCode::SUCCESS);
         }
+        if arg == "--preferences" {
+            let init = serde_json::from_reader(io::stdin().lock())?;
+            preferences::CONFIG
+                .set(init)
+                .map_err(|_| "Окно уже открыто.")?;
+            run_qml("qrc:/qt/qml/TwinSCP/qml/Preferences.qml", &QMap::default())?;
+            serde_json::to_writer(
+                io::stdout().lock(),
+                &serde_json::json!({"result":preferences::SAVED.get()}),
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if arg == "--storage" {
-            let input = serde_json::from_reader(io::stdin().lock())?;
-            let reply = match twinscp_core::storage::request(input) {
+            let input: serde_json::Value = serde_json::from_reader(io::stdin().lock())?;
+            let result = if input["op"] == "preferences" {
+                let path: PathBuf = serde_json::from_value(input["path"].clone())?;
+                twinscp_core::preferences::Preferences::load(&path, &NativeVault)
+                    .map(|(settings, warning)| serde_json::json!({"settings": settings, "warning": warning}))
+            } else {
+                twinscp_core::storage::request(input)
+            };
+            let reply = match result {
                 Ok(result) => serde_json::json!({"result":result}),
                 Err(error) => serde_json::json!({"error":error.to_string()}),
             };
@@ -148,7 +169,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // The Python host owns the keyring, editor and the Rust worker lifetimes.
+    // The Python host coordinates the Rust worker lifetimes.
     let python = if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {

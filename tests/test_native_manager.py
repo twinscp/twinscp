@@ -12,44 +12,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.session_store import Session, Store
 from core.settings import ConnectionDefaults, Settings
-from ui.native_manager import Credentials
-from ui.native_storage import NativeStore, read_settings, write_settings
-from ui.settings_dialog import SettingsDialog, load_preferences
-
-
-class CredentialTests(unittest.TestCase):
-    def setUp(self):
-        self.ring = self.enterContext(patch("ui.native_manager.keyring"))
-        self.ring.get_password.return_value = None
-        self.cache = {}
-        self.service = Credentials(self.cache)
-
-    def test_only_selected_secret_is_saved(self):
-        values = dict(password="", passphrase="phrase", proxy_password="temporary")
-        self.service.prepare([dict(id="abc", remember=True, old=False, secrets=values)])
-        self.ring.set_password.assert_called_once_with("twinscp", "abc", "phrase")
-        self.service.commit()
-        self.assertEqual(self.cache["abc"], {"proxy_password": "temporary"})
-        self.ring.get_password.return_value = "phrase"
-        self.assertEqual(self.service.read("abc", "key", True),
-                         {"passphrase": "phrase", "proxy_password": "temporary"})
-        self.service.prepare([dict(id="abc", old=True)])
-        self.ring.delete_password.assert_called_once_with("twinscp", "abc")
-        self.service.commit()
-        self.assertFalse(self.cache)
-
-    def test_rollback_new_password_on_disk_error(self):
-        self.service.prepare([dict(id="new", remember=True, old=False,
-                                   secrets=dict(password="value", passphrase=""))])
-        self.service.rollback()
-        self.ring.delete_password.assert_called_once_with("twinscp", "new")
-        self.assertFalse(self.cache)
-
-    def test_failed_folder_deletion_restores_previous_secrets(self):
-        self.ring.get_password.side_effect = ["first", OSError("locked")]
-        with self.assertRaises(OSError):
-            self.service.prepare([dict(id="a", old=True), dict(id="b", old=True)])
-        self.ring.set_password.assert_called_once_with("twinscp", "a", "first")
+from ui.native_storage import NativeStore, edit_preferences, load_preferences, read_settings, write_settings
 
 
 @unittest.skipUnless(os.environ.get("TWINSCP_TEST_NATIVE"), "Rust executable not requested")
@@ -74,29 +37,27 @@ class StorageInterop(unittest.TestCase):
         self.assertNotIn("in-memory", self.path.read_text("utf8"))
         self.assertEqual(Settings.load(self.path), replace(updated, proxy_password=""))
 
-    def test_settings_dialog_and_keyring_rollback(self):
-        with patch("ui.settings_dialog.keyring") as ring, patch.object(QMessageBox, "warning") as warn:
-            dialog = SettingsDialog(load_preferences(self.path, None), self.path)
-            self.addCleanup(dialog.close)
-            dialog.user.setText("test")
-            dialog.swap.setChecked(True)
-            dialog.accept()
+    def test_preferences_startup_and_invalid_file(self):
+        original = Settings(swap_panels=True, proxy="HTTP", proxy_host="proxy.invalid",
+                            proxy_user="user", proxy_password="memory only")
+        original.save(self.path)
+        with patch.object(QMessageBox, "warning") as warn:
+            self.assertEqual(load_preferences(self.path, None), replace(original, proxy_password=""))
             warn.assert_not_called()
-            self.assertTrue(Settings.load(self.path).swap_panels)
-            self.assertEqual(read_settings(self.path).defaults.user, "test")
-            second = SettingsDialog(Settings(), self.path)
-            self.addCleanup(second.close)
-            second.proxy.setCurrentIndex(second.proxy.findData("HTTP"))
-            second.proxy_host.setText("proxy.invalid")
-            second.proxy_user.setText("user")
-            second.proxy_password.setText("temporary")
-            second.remember.setChecked(True)
-            self.path.write_text("{", encoding="utf8")
-            second.accept()
-            warn.assert_called()
-            ring.set_password.assert_called_once()
-            ring.delete_password.assert_called_once()
-            self.assertEqual(self.path.read_text("utf8"), "{")
+        self.path.write_text("{", encoding="utf8")
+        with self.assertRaises(OSError):
+            load_preferences(self.path, None)
+        self.assertEqual(self.path.read_text("utf8"), "{")
+
+    def test_preferences_cancel_keeps_temporary_password_and_draft(self):
+        prefs = Settings(proxy="HTTP", proxy_host="proxy.invalid", proxy_password="temporary")
+        with patch("ui.native_storage._call", return_value=None) as request:
+            self.assertIsNone(edit_preferences(self.path, prefs, True))
+        mode, params = request.call_args.args
+        self.assertEqual(mode, "--preferences")
+        self.assertTrue(params["proxy"])
+        self.assertEqual(params["settings"]["proxy_password"], "temporary")
+        self.assertFalse(self.path.exists())
 
     def test_close_tab_does_not_overwrite_newer_profile(self):
         path = self.root / "sessions.json"

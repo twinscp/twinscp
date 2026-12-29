@@ -63,6 +63,23 @@ class NativeWorkspace(FTPFixture):
                     revision=pane.revision, destination=other.revision,
                     selection=dict(current=i, selected=[i]))
 
+    def test_preferences_apply_to_live_tabs_and_keep_manager_modal(self):
+        page = self.start_workspace()
+        original = self.host.settings
+        self.host.block(self, True)
+        with patch("ui.native_workspace.edit_preferences", return_value=None) as dialog:
+            self.assertFalse(self.host.configure(self.host, proxy=True))
+            dialog.assert_called_once_with(self.host.settings_path, original, True)
+        self.assertIs(self.host.settings, original)
+        self.assertEqual(self.host.blockers, {self})
+        self.host.block(self, False)
+        updated = replace(original, wrap_text=True, auto_upload=False, swap_panels=True)
+        with patch("ui.native_workspace.edit_preferences", return_value=updated):
+            self.assertTrue(self.host.configure(self.host))
+        self.assertFalse(self.host.blockers)
+        self.assertIs(page.settings, updated)
+        self.assertFalse(page.editor_options()["auto_upload"])
+
     def test_copy_both_ways_and_reject_stale_operations(self):
         source = self.local / "загрузка.txt"
         source.write_bytes(b"upload")

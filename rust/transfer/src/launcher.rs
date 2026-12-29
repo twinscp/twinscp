@@ -39,6 +39,14 @@ fn split(command: &str) -> Vec<String> {
     args
 }
 
+#[must_use]
+pub fn valid_editor(command: &str) -> bool {
+    command.trim().is_empty()
+        || split(command)
+            .first()
+            .is_some_and(|p| !p.contains("{file}"))
+}
+
 fn find(name: &str) -> Option<PathBuf> {
     let name = Path::new(name);
     let resolve = |p: PathBuf| {

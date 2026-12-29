@@ -13,6 +13,7 @@ harness = false
 [dependencies]
 anyhow = "1"
 twinscp-core = { path = "../core" }
+twinscp-vault = { path = "../vault" }
 twinscp-transfer = { path = "../transfer" }
 cxx = "1"
 cxx-qt = "0.10"

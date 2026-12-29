@@ -56,12 +56,83 @@ QtObject {
                 previewCheck.stop();
                 textView.close();
                 imageView.close();
-                Qt.exit(0);
+                checkPreferences();
             }
         } catch (error) {
             console.error(error, error.stack);
             Qt.exit(1);
         }
+    }
+
+    property Preferences prefs: Preferences {}
+    property Timer waitForSettings: Timer {
+        repeat: true
+        interval: 25
+        onTriggered: {
+            if (!test.prefs.visible) {
+                Qt.exit(test.prefs.saved ? 0 : 1);
+                return;
+            }
+            if (test.prefs.saving)
+                return;
+            try {
+                const result = test.find(test.prefs.contentItem, "probeResult").text;
+                if (!result)
+                    return;
+                test.check(result.includes("без схемы"), "invalid target rejected without network");
+                stop();
+                test.prefs.save();
+                test.check(test.prefs.saving, "save queued");
+                start();
+            } catch (error) {
+                console.error(error, error.stack);
+                Qt.exit(1);
+            }
+        }
+    }
+
+    function checkPreferences() {
+        const control = name => find(prefs.contentItem, name);
+        check(prefs.section === 3 && !control("proxyHost").enabled, "direct proxy page");
+        prefs.section = 0;
+        control("swap").click();
+        check(prefs.values().swap_panels, "panel toggle");
+        prefs.load(true);
+        check(!prefs.values().swap_panels && !prefs.values().editor, "restore defaults");
+        control("swap").click();
+        prefs.section = 1;
+        control("defaultProtocol").currentIndex = 3;
+        control("defaultTls").currentIndex = 1;
+        const port = control("defaultPort");
+        check(port.value === 0 && port.displayText.includes("990"), "implicit FTPS standard port");
+        port.value = 2222;
+        control("defaultProtocol").currentIndex = 0;
+        check(port.value === 2222 && !control("defaultTls").visible, "custom port retained");
+        control("defaultUser").text = "  Тест  ";
+        prefs.section = 2;
+        control("defaultConfig").checked = false;
+        control("defaultAuth").currentIndex = 2;
+        check(!control("defaultConfig").enabled && prefs.values().defaults.use_config, "agent config");
+        prefs.section = 4;
+        control("editor").editText = 'code "{file}"';
+        control("autoUpload").click();
+        prefs.section = 5;
+        control("wrap").click();
+        control("tabWidth").value = 4;
+        prefs.section = 3;
+        const kind = control("proxyType");
+        kind.currentIndex = 1;
+        kind.activated(1);
+        check(control("proxyPort").value === 8080, "HTTP defaults");
+        control("proxyPassword").text = "obsolete";
+        control("proxyRemember").checked = true;
+        control("proxyHost").text = "proxy.invalid";
+        check(!prefs.values().proxy_password && !prefs.values().proxy_remember, "credentials reset on host change");
+        control("proxyUser").text = "someone";
+        control("proxyPassword").text = "memory-only";
+        control("testHost").text = "https://invalid";
+        control("testTunnel").click();
+        waitForSettings.start();
     }
 
     property Permissions editor: Permissions {

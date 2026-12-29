@@ -101,9 +101,9 @@ pub struct Settings {
     pub proxy: String,
     pub proxy_host: String,
     pub proxy_port: u16,
-    proxy_user: String,
-    proxy_remember: bool,
-    editor: String,
+    pub(crate) proxy_user: String,
+    pub(crate) proxy_remember: bool,
+    pub editor: String,
     double_click: String,
     auto_upload: bool,
     retention_days: u16,
@@ -149,7 +149,7 @@ pub(crate) fn valid_proxy(proxy: &str) -> bool {
 }
 
 impl Settings {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         self.defaults.validate()?;
         ensure!(
             matches!(self.double_click.as_str(), "edit" | "view"),
@@ -185,7 +185,7 @@ impl Settings {
         Ok(data)
     }
 
-    fn save(&self, path: &Path) -> Result<()> {
+    pub(crate) fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
         let mut original = read(path)?;
         let map = original
