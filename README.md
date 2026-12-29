@@ -4,39 +4,17 @@ TwinSCP is an independent open-source project inspired by WinSCP and is not affi
 
 Двухпанельный клиент SFTP, SCP, FTP и FTPS. Реализованы этапы 1–4 из SPEC.md.
 
-## Перенос на Rust и Qt Quick
-
-В ветке `migration/rust-cxx-qt` приложение запускается на Rust без Python, PySide6 и `.venv`.
-Координатор запускает окна и файловые процессы из того же исполняемого файла.
-На Rust, CXX-Qt и QML работают главное окно
-с двумя файловыми панелями и вкладками, менеджер сессий, общие настройки, импорт WinSCP.ini,
-просмотрщик по F3 и редактор прав доступа по F9. Сетевые подключения SFTP, SCP, FTP и FTPS,
-работа с каталогами, запуск внешнего редактора по F4, отслеживание изменений
-и передача файлов выполняются на Rust. Rust работает с системным хранилищем паролей,
-читает и сохраняет `sessions.json` и `settings.json`.
-[Сборка, проверки и границы переноса](rust/README.md).
-
 ## Запуск
 
-Для нативного клиента в PowerShell из корня проекта выполните `.\scripts\rust.ps1` с настроенным SDK. На Linux и macOS используйте `cargo run --locked -p twinscp` с установленным Qt 6. Собранный `twinscp` можно запускать из другого каталога при наличии библиотек и плагинов Qt.
+TwinSCP написан на Rust и использует CXX-Qt и Qt Quick. Для сборки нужны Rust 1.89+ и комплект Qt 6. [Установка и команды сборки](rust/README.md).
 
-### Исходный клиент Python
-
-В PowerShell из каталога проекта при установленном Python 3.11+:
+Из корня проекта в PowerShell выполните
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+.\scripts\rust.ps1
 ```
 
-В Linux и macOS:
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python main.py
-```
+На Linux и macOS используйте `cargo run --locked -p twinscp`. Собранный `twinscp` можно запускать из другого каталога при наличии библиотек и плагинов Qt. Существующие профили и настройки используются без конвертации.
 
 ## Сессии
 
@@ -261,31 +239,18 @@ TwinSCP использует текущие поля формы, открыва�
 
 ## Проверки
 
-Установите зависимости тестовых серверов командой `python -m pip install -r requirements-dev.txt`.
-В виртуальном окружении выполните `python -m compileall -q main.py core ui tests`
-и `python -m unittest -v`. Тесты используют временные каталоги и локальные
-серверы FTP, FTPS и SFTP на случайных портах. Сетевой тест включает разрыв соединения
-и повторное подключение.
+Для Windows используйте `.\scripts\rust.ps1 test --workspace --locked`. На Linux и macOS выполните `cargo test --workspace --locked` с утилитой `qmltestrunner` из комплекта Qt 6 в PATH. Подробности и дополнительные проверки приведены в [инструкции для разработки](rust/README.md#проверки).
 
-Для дополнительной проверки с установленным VS Code выполните
-`python -m tests.vscode_smoke`. Тест открывает временный профиль VS Code,
-выполняет команду сохранения, затем 50 замен файла через rename в тестовом
-расширении. После каждой операции сверяется содержимое на локальном SFTP-сервере.
-
-Для проверки прокси на запущенном локальном стенде Docker выполните
-`python -m tests.proxy_smoke`. Тест проверит все три типа прокси с SFTP, SCP,
-FTP и обоими режимами FTPS.
-
-Тесты этапа 4 проверяют просмотр и изменение прав файлов и папок, настройки,
-ручную и автоматическую отправку по SFTP, FTP и FTPS в обоих режимах TLS.
+В основной набор входят модульные тесты, Qt Quick Test, проверки окон CXX-Qt, процессов, локального FTP-сервера и внешнего редактора на временных файлах. Тесты Docker, VS Code и системного хранилища запускаются отдельно.
 
 ## Локальные серверы для тестирования
 
 Из корня проекта запустите Docker Compose с Linux-контейнерами и скопируйте
-публичный сертификат FTPS. Приватные ключи остаются в томах Docker.
+публичный сертификат FTPS. Серверные ключи остаются в томах Docker. При проверке входа по ключу тест копирует отдельный зашифрованный клиентский ключ во временный каталог.
 
 ```powershell
-docker compose up --build --wait
+docker compose build ftp
+docker compose up -d --wait
 docker compose cp ftp:/tls/server.pem twinscp-test.pem
 docker compose exec ssh ssh-keygen -lf /keys/host.pub
 ```
@@ -307,8 +272,7 @@ docker compose exec ssh ssh-keygen -lf /keys/host.pub
 Для проверки загрузки, скачивания и целостности файлов выполните в PowerShell
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m tests.docker_smoke
+.\scripts\rust.ps1 test --locked -p twinscp --test native compose:: '--' --ignored --test-threads=1
 ```
 
 Команда `docker compose down` остановит стенд и сохранит файлы и ключи.

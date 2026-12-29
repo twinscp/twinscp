@@ -14,7 +14,7 @@
 
 Tab переключает панели, Ctrl+Tab и Ctrl+Shift+Tab переключают сессии, Ctrl+W закрывает текущую вкладку. Ctrl+H меняет видимость скрытых файлов во всех вкладках. Сочетание `Ctrl+,` открывает настройки.
 
-Нативный клиент и исходная версия на Python используют общие настройки, системное хранилище и профили. Чтобы вернуться к исходному интерфейсу, закройте нативное приложение и запустите `main.py` напрямую. Не редактируйте одни и те же профили в двух экземплярах одновременно.
+Профили, настройки и сохранённые пароли совместимы с предыдущими версиями TwinSCP. Не редактируйте одни и те же профили в двух экземплярах одновременно.
 
 ### Системное хранилище
 
@@ -24,7 +24,7 @@ Tab переключает панели, Ctrl+Tab и Ctrl+Shift+Tab перекл
 
 ## Сборка
 
-Нужен Rust 1.89 или новее. Для сборки подойдёт уже установленный комплект Qt. В примере ниже Python используется только для установки SDK через aqtinstall.
+Нужен Rust 1.89 или новее. Для сборки подойдёт уже установленный комплект Qt. Установите инструменты QML и модуль Qt Quick Test для проверки интерфейса. Просмотрщику нужны плагины GIF, ICO, JPEG, SVG и WebP. Подключите Qt SVG и Qt Image Formats той же версии, что и Qt Quick. В Windows проверьте наличие `plugins/imageformats/qwebp.dll`.
 Все команды запускайте из корня проекта.
 
 ### Windows x64
@@ -40,11 +40,10 @@ Tab переключает панели, Ctrl+Tab и Ctrl+Shift+Tab перекл
 ```powershell
 rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy,rustfmt
 $env:TWINSCP_TOOLS = 'C:\Tools\TwinSCP'
-python -m venv "$env:TWINSCP_TOOLS\aqt"
-$python = "$env:TWINSCP_TOOLS\aqt\Scripts\python.exe"
-& $python -m pip install aqtinstall
-& $python -m aqt install-qt windows desktop 6.8.3 win64_mingw -O "$env:TWINSCP_TOOLS\Qt"
-& $python -m aqt install-tool windows desktop tools_mingw1310 qt.tools.win64_mingw1310 -O "$env:TWINSCP_TOOLS\Qt"
+# В установщике Qt выберите Qt 6.8.3 MinGW 64-bit и MinGW 13.1.0 64-bit.
+# Ожидаемые каталоги после установки
+Test-Path "$env:TWINSCP_TOOLS\Qt\6.8.3\mingw_64\bin\qmltestrunner.exe"
+Test-Path "$env:TWINSCP_TOOLS\Qt\Tools\mingw1310_64\bin\g++.exe"
 ```
 
 Скрипт на время сборки настраивает `QMAKE`, пути поиска DLL и штатные библиотеки компоновки Rust GNU.
@@ -56,36 +55,39 @@ $python = "$env:TWINSCP_TOOLS\aqt\Scripts\python.exe"
 
 ## Проверки
 
+В PowerShell из корня проекта выполните
+
 ```powershell
+.\scripts\rust.ps1 fmt --all --check
 .\scripts\rust.ps1 check --workspace --locked
 .\scripts\rust.ps1 clippy --workspace --all-targets --locked '--' -D warnings
 .\scripts\rust.ps1 test --workspace --locked
-.\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Отдельная проверка системного хранилища создаёт и удаляет временные записи со случайным именем службы. В Windows запустите `.\scripts\rust.ps1 test --locked -p twinscp-vault '--' --ignored`, на Linux и macOS — `cargo test --locked -p twinscp-vault -- --ignored`.
+На Linux и macOS замените `.\scripts\rust.ps1` на `cargo`. При запуске без дисплея задайте `QT_QPA_PLATFORM=offscreen` и `QT_QUICK_BACKEND=software`. Укажите путь к `qmltestrunner` через `PATH` или `QMLTESTRUNNER`.
 
-Сценарий `cargo test -p twinscp-app` запускает отдельные процессы во временном домашнем каталоге и проверяет обмен сообщениями, повторный вход, работу двух вкладок, сохранение истории и завершение редактора. Для тестов Python подготовьте `.venv` по [инструкции клиента](../README.md#запуск) и установите зависимости из `requirements-dev.txt`. Для теста QML без дисплея задайте `QT_QPA_PLATFORM=offscreen` и `QT_QUICK_BACKEND=software`. Чистое ядро проверяется отдельно через `cargo test -p twinscp-core`, для него Qt не нужен.
+- `cargo test --locked -p twinscp-core -p twinscp-app -p twinscp-transfer` проверяет профили, настройки, панели, формат файлов и протоколов, очередь вкладок и завершение процессов без Qt.
+- `cargo test --locked -p twinscp --test dialogs` загружает встроенный модуль CXX-Qt и реальные окна с временным хранилищем. Проверяются менеджер, настройки, панели, вкладки, права и просмотрщик.
+- `cargo test --locked -p twinscp --test native` запускает клиент в роли файлового процесса и проверяет его ответы, восстановление соединений, конфликты, сохранение во время загрузки, ручную отправку и хранение неотправленных копий. Для этих тестов используются временные каталоги и сервер на локальном интерфейсе.
+- В этот же набор входит Qt Quick Test для форм, настроек прокси, заголовков панелей и подтверждения файловых операций. Отдельный запуск с отчётом доступен через `qmltestrunner -platform offscreen -input rust/desktop/tests/quick -o target/quick.xml,junitxml`. Для запуска без системной темы установите `QT_QUICK_CONTROLS_STYLE=Basic`.
 
-Чтобы включить интеграционные тесты хранилища и главного окна в отдельном сеансе PowerShell, укажите путь к собранному клиенту и Qt. Тесты используют временные профили и локальный сервер FTPS.
-
-```powershell
-.\scripts\rust.ps1 build --locked
-$sdk = if ($env:TWINSCP_TOOLS) { $env:TWINSCP_TOOLS } else { 'C:\Tools\TwinSCP' }
-$env:PATH = "$sdk\Qt\6.8.3\mingw_64\bin;$sdk\Qt\Tools\mingw1310_64\bin;$env:PATH"
-$env:TWINSCP_TEST_NATIVE = (Resolve-Path .\target\debug\twinscp.exe).Path
-.\.venv\Scripts\python.exe -m unittest discover -s tests
-```
-
-Для проверки обмена с OpenSSH и ProFTPD запустите в том же сеансе PowerShell тестовые сервисы из `compose.yaml`. Тест использует отдельные временные каталоги и сверяет содержимое файлов после передачи туда и обратно.
+### Дополнительные сценарии
 
 ```powershell
-docker compose up -d --build --wait
-.\.venv\Scripts\python.exe -m tests.native_smoke
+# Реальные временные записи в системном хранилище
+.\scripts\rust.ps1 test --locked -p twinscp-vault '--' --ignored
+
+# Нужен VS Code в PATH и графический сеанс
+.\scripts\rust.ps1 test --locked -p twinscp --test native vscode_saves '--' --ignored
+
+# Изолированные локальные службы OpenSSH и ProFTPD
+docker compose build ftp
+docker compose up -d --wait
+.\scripts\rust.ps1 test --locked -p twinscp --test native compose:: '--' --ignored --test-threads=1
 docker compose down
 ```
 
-Для разработки без Qt можно собрать `cargo build -p twinscp-transfer --example worker`, указать этот исполняемый файл в `TWINSCP_TEST_NATIVE` и выполнить `python -m unittest tests.test_native_transport`.
+Сценарий VS Code использует отдельный профиль и временное тестовое расширение. Он проверяет обычное сохранение и 50 замен файла через rename. Стенд Docker проверяет SFTP, SCP, FTP и оба режима FTPS напрямую и через HTTP CONNECT, SOCKS4 и SOCKS5. Клиент сверяет содержимое файлов, права и сертификат. Сведения о портах и тестовых данных приведены в [README](../README.md#локальные-серверы-для-тестирования).
 
 ## Граница между частями приложения
 
@@ -102,5 +104,4 @@ docker compose down
 - Координатор читает обычные и хешированные имена в `~/.ssh/known_hosts` и `~/.config/twinscp/known_hosts`. Для неизвестного ключа показывается диалог с отпечатком SHA256. При строгой проверке неизвестный ключ отклоняется. Подтверждение действует на текущее подключение или записывается под хешированным именем по запросу пользователя.
 - В каждой вкладке своя очередь навигации и изменений. Команды содержат идентификатор вкладки, версию списка и номера записей до сортировки. При копировании проверяются версии обеих панелей. При завершении сеанса координатор сохраняет подтверждённые пути и ждёт окончания активных операций и последней проверки редактора. Если один профиль открыт несколько раз, при выходе сохраняются пути активной вкладки.
 - Процесс `--preferences` получает настройки текущего запуска. Только «Сохранить» меняет файл и возвращает новые значения клиенту. При закрытии вкладок Rust перечитывает актуальный файл, сверяет параметры подключения и обновляет только подходящие пути. Закрытие разовой сессии не создаёт профиль.
-- Для исходной версии клиента и сравнительных тестов сохранены `main.py` и адаптеры Python. Нативный запуск независим от них.
 - Схемы JSON не содержат полей для паролей, фразы ключа и пароля прокси. Секреты с включённым сохранением обслуживает системное хранилище. При ошибке записи профилей или настроек Rust восстанавливает прежние значения изменённых записей и сообщает об ошибках отката. Запись файла и изменение системного хранилища не образуют единую транзакцию при аварийном завершении процесса.

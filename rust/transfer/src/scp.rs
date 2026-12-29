@@ -9,7 +9,7 @@ use russh::{Channel, ChannelMsg, client::Msg};
 use std::time::Duration;
 use tokio::{
     fs::File,
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
@@ -29,7 +29,7 @@ fn command(args: &[&str]) -> Result<String> {
 fn check_path(path: &str) -> Result<()> {
     validate(path.rsplit('/').next().unwrap_or_default(), false)?;
     ensure!(
-        !path.contains(['\r', '\n']),
+        !path.contains(['\r', '\n', '\0']),
         "SCP не поддерживает переносы строк в пути"
     );
     Ok(())
@@ -47,6 +47,30 @@ fn attrs(record: &str) -> Result<Entry> {
         .next()
         .unwrap_or_default();
     Ok(Entry::new(name, mode, size, time))
+}
+
+async fn receive(
+    mut reader: BufReader<impl AsyncRead + Unpin>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    out: &mut (impl AsyncWrite + Unpin),
+    progress: &mut Progress<'_>,
+    wait: Duration,
+) -> Result<()> {
+    writer.write_all(&[0]).await?;
+    let mut header = Vec::new();
+    timeout(
+        wait,
+        (&mut reader).take(8192).read_until(b'\n', &mut header),
+    )
+    .await??;
+    let len = size(&header)?;
+    writer.write_all(&[0]).await?;
+    let n = pump(&mut (&mut reader).take(len), out, progress, wait).await?;
+    ensure!(n == len, "Неполная передача SCP");
+    timeout(wait, ack(&mut reader)).await??;
+    ensure!(reader.buffer().is_empty(), "Лишние данные SCP");
+    writer.write_all(&[0]).await?;
+    Ok(())
 }
 
 async fn ack(stream: &mut (impl AsyncRead + Unpin)) -> Result<()> {
@@ -86,7 +110,24 @@ pub struct Scp {
 impl Scp {
     async fn exec(&self, args: &[&str]) -> Result<Channel<Msg>> {
         let line = command(args)?;
-        let channel = self.ssh.channel_open_session().await?;
+        // Unlike SFTP, SCP opens a short-lived channel for each command.
+        // OpenSSH can reach MaxSessions while another channel is closing.
+        // Only retry the open, before any command or file data was sent.
+        // Every caller also bounds exec() by the connection timeout.
+        let mut delay = Duration::from_millis(20);
+        let channel = loop {
+            match self.ssh.channel_open_session().await {
+                Ok(channel) => break channel,
+                Err(russh::Error::ChannelOpenFailure(
+                    russh::ChannelOpenFailure::ResourceShortage
+                    | russh::ChannelOpenFailure::ConnectFailed,
+                )) => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_millis(400));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
         channel.exec(true, line).await?;
         Ok(channel)
     }
@@ -196,23 +237,14 @@ impl Scp {
         check_path(path)?;
         let mut channel = timeout(self.wait, self.exec(&["scp", "-f", "--", path])).await??;
         let mut writer = channel.make_writer();
-        writer.write_all(&[0]).await?;
-        {
-            let mut reader = BufReader::new(channel.make_reader());
-            let mut header = Vec::new();
-            timeout(
-                self.wait,
-                (&mut reader).take(8192).read_until(b'\n', &mut header),
-            )
-            .await??;
-            let len = size(&header)?;
-            writer.write_all(&[0]).await?;
-            let n = pump(&mut (&mut reader).take(len), out, progress, self.wait).await?;
-            ensure!(n == len, "Неполная передача SCP");
-            timeout(self.wait, ack(&mut reader)).await??;
-            ensure!(reader.buffer().is_empty(), "Лишние данные SCP");
-            writer.write_all(&[0]).await?;
-        }
+        receive(
+            BufReader::new(channel.make_reader()),
+            &mut writer,
+            out,
+            progress,
+            self.wait,
+        )
+        .await?;
         self.finish(channel, false).await?;
         Ok(())
     }
@@ -286,13 +318,55 @@ impl Scp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn truncated_or_failed_download_is_never_acknowledged() {
+        for data in [
+            b"ab".as_slice(),
+            b"abc",
+            b"abc\x01read error\n",
+            b"abc\0extra",
+        ] {
+            let frame = [b"C0644 3 name\n".as_slice(), data].concat();
+            let mut replies = Vec::new();
+            let result = receive(
+                BufReader::new(frame.as_slice()),
+                &mut replies,
+                &mut Vec::new(),
+                &mut |_| {},
+                Duration::from_secs(1),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(replies, [0, 0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_file_still_exchanges_final_acknowledgements() {
+        let mut replies = Vec::new();
+        let mut out = Vec::new();
+        receive(
+            BufReader::new(b"C0600 0 empty\n\0".as_slice()),
+            &mut replies,
+            &mut out,
+            &mut |_| {},
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, b"");
+        assert_eq!(replies, [0, 0, 0]);
+    }
+
     #[test]
     fn framing_and_shell_arguments() {
         assert_eq!(
             command(&["scp", "--", "a ' $f ;"]).unwrap(),
             "LC_ALL=C 'scp' '--' 'a '\\'' $f ;'"
         );
-        assert!(check_path("/a\nb").is_err());
+        for name in ["/a\nb", "/a\rb", "/a\0b", "/a\0/b"] {
+            assert!(check_path(name).is_err());
+        }
         assert_eq!(size(b"C0600 0 empty\n").unwrap(), 0);
         for bad in [
             b"C0666 0 a".as_slice(),

@@ -1,4 +1,0 @@
--r requirements.txt
-pyftpdlib>=2,<3
-pyOpenSSL>=25,<28
-trustme>=1.2,<2

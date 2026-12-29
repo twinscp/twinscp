@@ -19,8 +19,13 @@ case "$1" in
     if [ ! -f /keys/host ]; then
       ssh-keygen -q -t ed25519 -N '' -f /keys/host
     fi
+    # Disposable encrypted identity for the local integration tests.
+    if [ ! -s /keys/test-user ]; then
+      printf 'fixture\nfixture\n' | ssh-keygen -q -t ed25519 -f /keys/test-user
+    fi
     ssh-keygen -lf /keys/host.pub
     exec /usr/sbin/sshd -D -e -h /keys/host -o AllowUsers=tester \
+      -o AuthorizedKeysFile=/keys/test-user.pub -o MaxSessions=2 \
       -o DisableForwarding=yes -o PasswordAuthentication=yes
     ;;
 esac

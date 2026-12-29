@@ -55,11 +55,69 @@ QtObject {
                 check(text.text.length === 262144 && !back.enabled && next.enabled, "previous page");
                 previewCheck.stop();
                 textView.close();
-                imageView.close();
-                checkPreferences();
+                check(image.grabToImage(test.checkFormats, Qt.size(32, 32)),
+                      "capture format fixture");
             }
         } catch (error) {
             console.error(error, error.stack);
+            Qt.exit(1);
+        }
+    }
+
+    property Component sample: Component {
+        Viewer {
+            id: sampleWindow
+            visible: false
+            prefs: ({})
+            onReleased: Qt.callLater(test.decoded, sampleWindow)
+        }
+    }
+
+    property var formats: ["png", "jpg", "jpeg", "webp", "bmp", "ico", "gif", "svg", "broken"]
+    property int formatIndex: 0
+    property int capturedPixels: 0
+
+    function checkFormats(grab) {
+        try {
+            // grabToImage takes logical pixels. The files store physical pixels.
+            capturedPixels = Math.round(32 * imageView.screen.devicePixelRatio);
+            for (const ext of formats.slice(0, 6))
+                check(grab.saveToFile(imagePath + "." + ext), "Qt image writer for " + ext);
+            imageView.close();
+            openSample();
+        } catch (error) {
+            console.error(error);
+            Qt.exit(1);
+        }
+    }
+
+    function openSample() {
+        const ext = formats[formatIndex];
+        const window = sample.createObject(test, {
+            original: "/remote/file." + (ext === "broken" ? "PNG" : ext),
+            localPath: imagePath + "." + ext
+        });
+        check(!!window, "viewer creation for " + ext);
+    }
+
+    function decoded(window) {
+        try {
+            const ext = formats[formatIndex++];
+            if (ext === "broken")
+                check(window.error.includes("изображение"), "release invalid image");
+            else {
+                const side = ext === "gif" ? 1 : ext === "svg" ? 32 : capturedPixels;
+                const size = side + " × " + side + " px";
+                check(!window.error && window.description.startsWith(size),
+                      ext + " expected " + size + ", got " + (window.error || window.description));
+            }
+            window.destroy();
+            if (formatIndex < formats.length)
+                openSample();
+            else
+                checkPreferences();
+        } catch (error) {
+            console.error(error);
             Qt.exit(1);
         }
     }
@@ -175,11 +233,23 @@ QtObject {
         }
         check(w.count === 2 && w.page.tab === 2, "two live pages");
         check(w.page.local.width > 200 && w.page.local.height > 100, "split layout");
+        const command = key => find(w.contentItem, "action" + key);
+        for (let key = 3; key <= 9; ++key)
+            check(command(key).text.startsWith("F" + key), "command bar F" + key);
+        w.receive({op: "modal", blocked: true}, null);
+        check(!w.canAct && !command(5).enabled, "modal manager blocks commands");
+        w.receive({op: "modal", blocked: false}, null);
+        check(w.canAct && command(5).enabled, "closing manager resumes work");
+        w.receive({op: "status", tab: 2, message: "", percent: 0, busy: false, unsent: "copy.txt"}, null);
+        const upload = find(w.contentItem, "upload");
+        check(upload.visible, "manual upload available");
+        upload.click();
+        check(sent.op === "upload" && sent.tab === 2, "manual upload targets active tab");
         const local = w.page.local;
         check(local.model.summary === "Папок: 0    Файлов: 2", "hidden filter");
         local.model.choose(1, false, false, false);
         local.model.choose(2, true, false, false);
-        w.page.action(5);
+        command(5).click();
         check(sent.tab === 2 && sent.selection.selected.join() === "0,1" && sent.destination === 3,
               "selected identities and destination revision");
         w.receive({op: "settings", hidden: true, swap: true, natural: true, bytes: true, view: true}, null);
@@ -210,8 +280,8 @@ QtObject {
     }
     property Timer watchdog: Timer {
         running: true
-        interval: 15000
-        onTriggered: { console.error("Manager timeout at step", test.step); Qt.exit(1); }
+        interval: 60000
+        onTriggered: { console.error("Timeout", test.step, test.viewerStep, test.formatIndex); Qt.exit(1); }
     }
 
     function advance() {

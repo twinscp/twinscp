@@ -16,7 +16,7 @@ fn main() {
         Some("--transport") => transport(),
         Some("--preferences") => {
             let mut input = read();
-            assert_eq!(input["proxy"], true);
+            assert_eq!(input["proxy"], input["settings"]["swap_panels"] == false);
             input["settings"]["swap_panels"] = true.into();
             send(&json!({"result":input["settings"]}));
         }
@@ -26,11 +26,15 @@ fn main() {
             assert_eq!(request["mode"], 0o644);
             send(&json!({"mode":0o600}));
         }
-        _ => scenario(),
+        _ => {
+            for name in ["normal", "cancel", "lost", "drain", "settings"] {
+                scenario(name);
+            }
+        }
     }
 }
 
-fn scenario() {
+fn scenario(name: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join(".config/twinscp");
     fs::create_dir_all(&dir).unwrap();
@@ -38,6 +42,7 @@ fn scenario() {
     fs::write(&file,json!({"sessions":[{"id":"id","name":"site","host":"test.invalid","port":21,"protocol":"FTP","user":"test","local":"local","remote":"/"}]}).to_string()).unwrap();
     let mut child = Command::new(env::current_exe().unwrap())
         .arg("--test-app")
+        .env("TWINSCP_SCENARIO", name)
         .current_dir(tmp.path())
         .env("HOME", tmp.path())
         .env("USERPROFILE", tmp.path())
@@ -59,8 +64,20 @@ fn scenario() {
     let disk = fs::read_to_string(file).unwrap();
     assert!(!disk.contains("temporary"));
     let data: Value = serde_json::from_str(&disk).unwrap();
-    assert_eq!(data["sessions"][0]["last_remote"], "/active");
-    assert_eq!(data["sessions"][0]["last_local"], "local");
+    let profile = &data["sessions"][0];
+    match name {
+        "normal" => assert_eq!(profile["last_remote"], "/active"),
+        "cancel" => assert!(profile.get("last_local").is_none()),
+        "lost" | "drain" => assert_eq!(
+            fs::read_to_string(tmp.path().join("writes")).unwrap(),
+            "once"
+        ),
+        "settings" => assert_eq!(profile["last_remote"], "/"),
+        _ => unreachable!(),
+    }
+    if name != "cancel" {
+        assert_eq!(profile["last_local"], "local");
+    }
     assert!(dir.join("checked").exists());
 }
 
@@ -89,6 +106,9 @@ fn call(data: &Value) -> Value {
 
 fn manager() {
     let file = call(&json!({"op":"start"}));
+    if env::var("TWINSCP_SCENARIO").unwrap() == "cancel" {
+        return;
+    }
     assert_eq!(
         std::path::Path::new(file.as_str().unwrap()),
         env::home_dir()
@@ -99,6 +119,9 @@ fn manager() {
         "user":"test","password":"temporary","proxy":"direct","proxy_password":"","remote":"/","local":"local"});
     let cache = call(&json!({"op":"recall","id":"id"}));
     if cache["password"] == "temporary" {
+        if env::var("TWINSCP_SCENARIO").unwrap() == "settings" {
+            return;
+        }
         login["remote"] = "/other".into();
     } else {
         call(&json!({"op":"cache","edits":{"id":{"password":"temporary"}}}));
@@ -127,6 +150,23 @@ fn transport() {
             "copy" => {
                 assert_eq!(req["names"], json!(["файл.txt"]));
                 send(&json!({"id":id,"progress":["файл.txt",2,4]}));
+                let scenario = env::var("TWINSCP_SCENARIO").unwrap();
+                if matches!(scenario.as_str(), "lost" | "drain") {
+                    if scenario == "drain" {
+                        // The supervisor must close its input and keep reading
+                        // replies while the last transfer is being finalized.
+                        assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+                    }
+                    let mut writes = fs::OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open("writes")
+                        .unwrap();
+                    writes.write_all(b"once").unwrap();
+                    if scenario == "lost" {
+                        return;
+                    }
+                }
                 Value::Null
             }
             "permissions" if req["mode"].is_null() => json!(0o644),
@@ -157,9 +197,26 @@ fn until(op: &str, accept: impl Fn(&Value) -> bool) -> Value {
 
 fn workspace() {
     send(&json!({"op":"ready"}));
+    let scenario = env::var("TWINSCP_SCENARIO").unwrap();
+    if scenario == "cancel" {
+        until("bye", |_| true);
+        fs::write(".config/twinscp/checked", b"").unwrap();
+        return;
+    }
     until("settings", |v| v["swap"] == true);
     until("listing", |v| v["remote"] == true);
     until("status", |v| v["busy"] == false);
+    if scenario == "settings" {
+        send(&json!({"op":"manager"}));
+        until("modal", |v| v["blocked"] == true);
+        until("modal", |v| v["blocked"] == false);
+        send(&json!({"op":"settings"}));
+        until("settings", |v| v["swap"] == true);
+        send(&json!({"op":"exit","order":[1]}));
+        until("bye", |_| true);
+        fs::write(".config/twinscp/checked", b"").unwrap();
+        return;
+    }
     let mut action = json!({"op":"action","tab":1,"key":5,"revision":0,"remote":false,
         "destination":1,"selection":{"current":0,"selected":[0]}});
     send(&action);
@@ -175,6 +232,19 @@ fn workspace() {
     action["destination"] = 1.into();
     send(&action);
     until("status", |v| v["percent"] == 50);
+    if scenario == "lost" || scenario == "drain" {
+        if scenario == "lost" {
+            let notice = until("notice", |_| true);
+            assert!(notice["message"].as_str().unwrap().contains("Потеряно"));
+            send(&json!({"op":"navigate","kind":"refresh","revision":1,"tab":1,"remote":true}));
+            until("listing", |v| v["revision"] == 2);
+        }
+        send(&json!({"op":"exit","order":[1]}));
+        until("bye", |_| true);
+        assert!(std::path::Path::new("writes").exists());
+        fs::write(".config/twinscp/checked", b"").unwrap();
+        return;
+    }
     let copied = until("listing", |v| v["remote"] == true && v["revision"] == 2);
     assert_eq!(copied["rows"][0]["name"], "файл.txt");
     action["revision"] = 2.into();

@@ -153,6 +153,12 @@ fn pasv(reply: &str) -> Result<u16> {
     Ok(u16::from_be_bytes([numbers[4], numbers[5]]))
 }
 
+async fn protect_data(control: &mut BufReader<impl AsyncRead + AsyncWrite + Unpin>) -> Result<()> {
+    command(control, "PBSZ 0").await?.expect(&[200])?;
+    command(control, "PROT P").await?.expect(&[200])?;
+    Ok(())
+}
+
 impl Ftp {
     pub async fn connect(s: Arc<Session>) -> Result<Self> {
         let tls = if s.protocol == "FTPS" {
@@ -199,8 +205,7 @@ impl Ftp {
             response.expect(&[230])?;
         }
         if tls.is_some() {
-            command(&mut control, "PBSZ 0").await?.expect(&[200])?;
-            command(&mut control, "PROT P").await?.expect(&[200])?;
+            protect_data(&mut control).await?;
         }
         let mut ftp = Self {
             s,
@@ -390,5 +395,45 @@ impl Ftp {
             let _ = self.ok(&format!("DELE {target}")).await;
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_data_is_required_on_every_tls_connection() {
+        for failure in [None, Some("PBSZ 0"), Some("PROT P")] {
+            let (client, server) = tokio::io::duplex(128);
+            let mut client = BufReader::new(client);
+            let mut server = BufReader::new(server);
+            let script = async {
+                for cmd in ["PBSZ 0", "PROT P"] {
+                    let mut line = String::new();
+                    server.read_line(&mut line).await.unwrap();
+                    assert_eq!(line, format!("{cmd}\r\n"));
+                    if Some(cmd) == failure {
+                        server.write_all(b"534 Refused\r\n").await.unwrap();
+                        break;
+                    }
+                    server.write_all(b"200 OK\r\n").await.unwrap();
+                }
+            };
+            let (result, ()) = timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(protect_data(&mut client), script)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_err(), failure.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn multiline_and_truncated_replies() {
+        let mut lines =
+            BufReader::new(b"220-Test\r\nOther text\r\n220 OK\r\n331 Password".as_slice());
+        assert_eq!(reply(&mut lines).await.unwrap().code, 220);
+        assert!(reply(&mut lines).await.is_err());
     }
 }

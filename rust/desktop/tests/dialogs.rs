@@ -1,17 +1,4 @@
-// Link CXX-Qt's initialization objects directly into each executable on MinGW.
-#[path = "../src/bridge.rs"]
-#[allow(
-    dead_code,
-    reason = "this scenario accepts only the permissions dialog"
-)]
-mod bridge;
-
-#[path = "../src/commander.rs"]
-mod commander;
-#[path = "../src/preferences.rs"]
-mod preferences;
-#[path = "../src/viewer.rs"]
-mod viewer;
+include!("support/qt.rs");
 
 use std::sync::{
     Arc,
@@ -22,40 +9,6 @@ use bridge::{CHOICE, Choice};
 use cxx_qt_lib::{
     QByteArray, QGuiApplication, QMap, QQmlApplicationEngine, QString, QUrl, QVariant,
 };
-use serde_json::{Value, json};
-use std::{path::PathBuf, sync::OnceLock};
-
-// The UI scenario must never access the user's credentials.
-#[derive(Default)]
-struct NativeVault;
-impl twinscp_core::vault::Vault for NativeVault {
-    fn get(&self, _: &str, _: &str) -> anyhow::Result<Option<String>> {
-        anyhow::bail!("unexpected read")
-    }
-    fn set(&self, _: &str, _: &str, _: &str) -> anyhow::Result<()> {
-        anyhow::bail!("unexpected write")
-    }
-    fn delete(&self, _: &str, _: &str) -> anyhow::Result<()> {
-        anyhow::bail!("unexpected deletion")
-    }
-}
-
-static STORE: OnceLock<PathBuf> = OnceLock::new();
-static LOGIN: OnceLock<Value> = OnceLock::new();
-
-fn host(mut request: Value) -> anyhow::Result<Value> {
-    Ok(match request["op"].as_str() {
-        Some("start") => json!(STORE.get()),
-        Some("recall" | "probe") => json!({}),
-        Some("settings") => Value::Bool(true),
-        Some("cache") => Value::Null,
-        Some("login") => {
-            let _ = LOGIN.set(request["session"].take());
-            Value::Null
-        }
-        _ => anyhow::bail!("unexpected host request"),
-    })
-}
 
 fn main() {
     let tmp = tempfile::tempdir().unwrap();
@@ -84,6 +37,16 @@ fn main() {
     std::fs::write(&text_path, text).unwrap();
     // Portable pixmap with no extension, as in a remote snapshot.
     std::fs::write(&picture_path, b"P3\n2 1\n255\n255 0 0 0 255 0\n").unwrap();
+    // GIF and SVG use read-only plugins, so the QML test can't use saveToFile.
+    let fixture = |ext: &str| tmp.path().join(format!("image #2.{ext}"));
+    std::fs::write(
+        fixture("gif"),
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;",
+    )
+    .unwrap();
+    std::fs::write(fixture("svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="13"/></svg>"#).unwrap();
+    std::fs::write(fixture("broken"), b"invalid").unwrap();
     let mut props = QMap::default();
     for (name, path) in [("textPath", text_path), ("imagePath", picture_path)] {
         props.insert(
