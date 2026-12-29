@@ -1,0 +1,52 @@
+name: twinscp-test
+services:
+  ftp:
+    build: ./docker
+    image: twinscp-test:local
+    pull_policy: never
+    command: ftp
+    ports:
+      - "127.0.0.1:2121:21"
+      - "127.0.0.1:30000-30009:30000-30009"
+    volumes:
+      - files:/home/tester
+      - tls:/tls
+    healthcheck: &ftp-check
+      test: ["CMD", "nc", "-z", "127.0.0.1", "21"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 10s
+
+  implicit:
+    image: twinscp-test:local
+    pull_policy: never
+    depends_on:
+      ftp:
+        condition: service_healthy
+    command: implicit
+    ports:
+      - "127.0.0.1:2990:21"
+      - "127.0.0.1:30010-30019:30010-30019"
+    volumes:
+      - files:/home/tester
+      - tls:/tls:ro
+    healthcheck: *ftp-check
+
+  ssh:
+    image: twinscp-test:local
+    pull_policy: never
+    command: ssh
+    ports:
+      - "127.0.0.1:2222:22"
+    volumes:
+      - files:/home/tester
+      - keys:/keys
+    healthcheck:
+      <<: *ftp-check
+      test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
+
+volumes:
+  files:
+  tls:
+  keys:
+
