@@ -5,7 +5,7 @@ import keyring
 from PySide6.QtCore import QObject, QProcess, QThreadPool, Slot
 from PySide6.QtWidgets import QMessageBox
 
-from core.client import create_client
+from core.native_transport import NativeTransport
 from core.session_store import Session
 from core.sftp_client import UnknownHost
 from ui.native_dialogs import native_executable, native_process
@@ -116,7 +116,8 @@ class ManagerHost(QObject):
                 elif op == "rollback":
                     self.reply(self.credentials.rollback())
                 elif op == "probe":
-                    self.probe = create_client(Session(**message["session"]), self.window.settings)
+                    self.probe = NativeTransport(Session(**message["session"]), self.window.settings,
+                                                 native_executable())
                     self.start_probe()
                 elif op == "login":
                     self.session = Session(**message["session"])
@@ -131,7 +132,7 @@ class ManagerHost(QObject):
 
         def work():
             try:
-                return client.run(lambda channel: channel.normalize("."))
+                return client.request("probe")
             finally:
                 client.close()
 

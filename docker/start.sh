@@ -3,8 +3,10 @@ set -eu
 
 case "$1" in
   ftp)
-    if [ ! -s /tls/server.pem ] || ! openssl x509 -in /tls/server.pem -checkend 86400 -noout; then
+    if [ ! -s /tls/server.pem ] || ! openssl x509 -in /tls/server.pem -checkend 86400 -noout ||
+        openssl x509 -in /tls/server.pem -noout -ext basicConstraints | grep -q 'CA:TRUE'; then
       openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost \
+        -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" \
         -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
         -keyout /tls/server.key -out /tls/server.pem
     fi

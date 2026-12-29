@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.proxy import probe_proxy
+from core.native_transport import probe_tunnel
 from core.session_store import DEFAULT_PORTS, MAX_CHANNELS, TLS_MODES, default_port
 from core.settings import ConnectionDefaults, Settings
 from ui.connection_form import AUTH_METHODS, port_field, row, timeout_field
@@ -360,7 +361,8 @@ class SettingsDialog(QDialog):
             self.test_host.setFocus()
             self.test_result.setText("Укажите имя хоста или IP-адрес без схемы и порта.")
             return
-        work = partial(probe_proxy, self.values(), host, self.test_port.value())
+        probe = partial(probe_tunnel, native_executable()) if native_executable() else probe_proxy
+        work = partial(probe, self.values(), host, self.test_port.value())
         self.test_proxy.setEnabled(False)
         self.test_proxy.setText("Проверка…")
         self.test_result.clear()

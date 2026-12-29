@@ -2,7 +2,7 @@
 name = "twinscp"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.89"
 publish.workspace = true
 
 # Qt requires the process main thread, including during application teardown.
@@ -13,6 +13,7 @@ harness = false
 [dependencies]
 anyhow = "1"
 twinscp-core = { path = "../core" }
+twinscp-transfer = { path = "../transfer" }
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }

@@ -1,7 +1,7 @@
 """Transport and editor services for the Qt Quick main window.
 
 The QML process owns the presentation, tab order and selection. SessionJobs
-provides the same connection queues, copy pool and editor as the Widgets client.
+routes work to a Rust transport per tab and the shared editor lifecycle.
 No Widgets main window, trees, splitter or tab bar are created in this mode.
 """
 import json
@@ -13,6 +13,7 @@ from datetime import datetime
 from PySide6.QtCore import QEvent, QProcess, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
+from core.native_transport import NativeTransport
 from ui.commander_pane import file_date, file_size
 from ui.main_window import SessionJobs
 from ui.native_dialogs import native_executable, native_process
@@ -121,7 +122,8 @@ class NativeSession(SessionJobs):
     """Own only the work and secondary dialog lifetimes of one native tab."""
 
     def __init__(self, host, tab, session):
-        super().__init__(session, host.settings)
+        super().__init__(session, host.settings,
+                         transport=NativeTransport(session, host.settings, native_executable()))
         self.host = host
         self.tab = tab
         self.left = Directory(self, False)

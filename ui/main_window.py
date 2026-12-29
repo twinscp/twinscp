@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from core.client import create_client, permissions
 from core.file_watcher import FileWatcher
+from core.native_transport import NativeTransport
 from core.sftp_client import Files, UnknownHost
 from core.transfers import copy_batch
 from ui.chmod_dialog import ChmodDialog
@@ -43,9 +44,9 @@ class SessionJobs(QWidget):
     uploaded = Signal(str, object)
     edit_error = Signal(str)
 
-    def __init__(self, session, settings):
+    def __init__(self, session, settings, *, transport=None):
         super().__init__()
-        self.client = create_client(session, settings)
+        self.client = transport if transport is not None else create_client(session, settings)
         self.settings = settings
         self.editor = None
         self.unsent = []
@@ -91,7 +92,9 @@ class SessionJobs(QWidget):
         remote = pane.remote
 
         def work():
-            if remote:
+            if isinstance(self.client, NativeTransport):
+                result = self.client.listing(remote, path, previous)
+            elif remote:
                 result = self.client.run(lambda channel: Files(channel).listing(path, previous=previous))
             else:
                 result = Files().listing(path, previous=previous)
@@ -133,7 +136,11 @@ class SessionJobs(QWidget):
         self.percent = 0
 
         def work():
-            copy_batch(self.client, remote, src, dst, names, self.copy_events.progress.emit)
+            if isinstance(self.client, NativeTransport):
+                self.client.request("copy", remote=remote, src=src, dst=dst, names=names,
+                                    progress=self.copy_events.progress.emit)
+            else:
+                copy_batch(self.client, remote, src, dst, names, self.copy_events.progress.emit)
 
         self.pool.start(Task(work, self.copy_events))
         self.status.emit()
@@ -237,12 +244,17 @@ class SessionJobs(QWidget):
             return
         path = pane.path.join(pane.folder, entry.name)
 
+        def mode_request(value=None):
+            if isinstance(self.client, NativeTransport):
+                return self.client.request("permissions", path=path, mode=value)
+            return self.client.run(lambda ch: permissions(ch, path, value))
+
         def display(mode):
             if mode is not None:
                 pane.update_permissions(path, mode)
 
             def submit(value):
-                self.enqueue(Job(lambda: self.client.run(lambda ch: permissions(ch, path, value)),
+                self.enqueue(Job(lambda: mode_request(value),
                                  "Изменение прав…", lambda applied: pane.update_permissions(path, applied)))
 
             if open_native(self, {"dialog": "permissions", "path": path, "mode": mode}, submit):
@@ -252,7 +264,7 @@ class SessionJobs(QWidget):
             dialog.accepted.connect(lambda: submit(dialog.mode))
             dialog.open()
 
-        self.enqueue(Job(lambda: self.client.run(lambda ch: permissions(ch, path)),
+        self.enqueue(Job(mode_request,
                          "Чтение прав…", display))
 
     def perform(self, key, pane, *, value=None, confirmed=False):
@@ -312,6 +324,9 @@ class SessionJobs(QWidget):
                     fs.remove(fs.join(src, name))
 
         def work():
+            if isinstance(self.client, NativeTransport):
+                return self.client.request("mutate", remote=remote, path=src, key=key,
+                                           names=names, value=value or "")
             if remote:
                 return self.client.run(execute)
             return execute(None)

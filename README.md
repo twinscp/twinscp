@@ -9,7 +9,8 @@ TwinSCP is an independent open-source project inspired by WinSCP and is not affi
 
 В ветке `migration/rust-cxx-qt` на Rust, CXX-Qt и QML работают главное окно
 с двумя файловыми панелями и вкладками, менеджер сессий, импорт WinSCP.ini
-и редактор прав доступа по F9. Rust читает и сохраняет
+и редактор прав доступа по F9. Сетевые подключения SFTP, SCP, FTP и FTPS,
+работа с каталогами и передача файлов выполняются на Rust. Rust читает и сохраняет
 `sessions.json` и `settings.json`. Для Windows после настройки окружения выполните
 `.\scripts\rust.ps1`. [Сборка, проверки и границы переноса](rust/README.md).
 Прямой запуск через `main.py` сохраняет исходную реализацию на Python и PySide6.

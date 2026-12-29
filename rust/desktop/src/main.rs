@@ -114,6 +114,10 @@ fn run_qml(
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     if let Some(arg) = args.next() {
+        if arg == "--transport" {
+            twinscp_transfer::serve()?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if arg == "--workspace" {
             run_qml("qrc:/qt/qml/TwinSCP/qml/Workspace.qml", &QMap::default())?;
             return Ok(ExitCode::SUCCESS);
@@ -143,7 +147,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // The Python service owns the keyring, connections and editor workers.
+    // The Python host owns the keyring, editor and the Rust worker lifetimes.
     let python = if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
