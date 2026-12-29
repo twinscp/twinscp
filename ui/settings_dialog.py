@@ -16,6 +16,8 @@ from core.proxy import probe_proxy
 from core.session_store import DEFAULT_PORTS, MAX_CHANNELS, TLS_MODES, default_port
 from core.settings import ConnectionDefaults, Settings
 from ui.connection_form import AUTH_METHODS, port_field, row, timeout_field
+from ui.native_dialogs import native_executable
+from ui.native_storage import read_settings, write_settings
 from ui.worker import Events, Task
 
 PROXY_SERVICE = "twinscp-proxy"
@@ -43,7 +45,7 @@ def section_icon(name, palette):
 
 
 def load_preferences(path, parent):
-    settings = Settings.load(path)
+    settings = read_settings(path) if native_executable() else Settings.load(path)
     if settings.proxy_remember:
         try:
             password = keyring.get_password(PROXY_SERVICE, settings.proxy_account)
@@ -528,7 +530,10 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, "Системное хранилище", str(exc))
                 return
         try:
-            settings.save(self.path)
+            if native_executable():
+                write_settings(self.path, settings)
+            else:
+                settings.save(self.path)
         except (ValueError, OSError) as exc:
             if update_secret:
                 try:

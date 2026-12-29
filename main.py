@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.session_store import Store
 from core.settings import expire_copies
+from ui.native_storage import NativeStore
 from ui.main_window import MainWindow
 
 
@@ -59,7 +60,7 @@ def main():
     app.setOrganizationName("TwinSCP")
     apply_input_style(app)
     try:
-        store = Store()
+        store = NativeStore() if app.property("nativeDialogs") else Store()
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         QMessageBox.critical(None, "TwinSCP — ошибка чтения sessions.json", str(exc))
         return 1

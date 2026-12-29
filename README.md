@@ -7,11 +7,11 @@ TwinSCP is an independent open-source project inspired by WinSCP and is not affi
 
 ## Перенос на Rust и Qt Quick
 
-В ветке `migration/rust-cxx-qt` можно запустить тот же клиент с двумя окнами
-на Rust, CXX-Qt и QML. Это замена префикса при импорте WinSCP.ini и редактор
-прав доступа по F9. Для Windows после настройки окружения выполните
+В ветке `migration/rust-cxx-qt` менеджер сессий, импорт WinSCP.ini и редактор
+прав доступа по F9 работают на Rust, CXX-Qt и QML. Rust читает и сохраняет
+`sessions.json` и `settings.json`. Для Windows после настройки окружения выполните
 `.\scripts\rust.ps1`. [Сборка, проверки и границы переноса](rust/README.md).
-Обычный запуск через `main.py` сохраняет версию обоих окон на PySide6.
+Прямой запуск через `main.py` сохраняет исходную реализацию на Python и PySide6.
 
 ## Запуск
 

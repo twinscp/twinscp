@@ -11,6 +11,7 @@ name = "dialogs"
 harness = false
 
 [dependencies]
+anyhow = "1"
 twinscp-core = { path = "../core" }
 cxx = "1"
 cxx-qt = "0.10"
@@ -20,6 +21,9 @@ serde_json.workspace = true
 
 [build-dependencies]
 cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

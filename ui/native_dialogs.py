@@ -38,13 +38,11 @@ def decode_reply(payload, dialog):
     return [Session(**row) for row in rows], skipped
 
 
-def open_native(owner, request, accepted):
-    """Return False to use the original dialog when running main.py directly."""
-    executable = QApplication.instance().property("nativeDialogs")
-    if not executable:
-        return False
+def native_executable():
+    return QApplication.instance().property("nativeDialogs")
 
-    window = owner.window()
+
+def native_process(owner):
     process = QProcess(owner)
     if sys.platform == "win32":
         # PySide6 prepends its own Qt DLLs to PATH. The MinGW child must
@@ -54,6 +52,16 @@ def open_native(owner, request, accepted):
         paths = env.value("PATH").split(os.pathsep)
         env.insert("PATH", os.pathsep.join(p for p in paths if os.path.normcase(p) != pyside))
         process.setProcessEnvironment(env)
+    return process
+
+
+def open_native(owner, request, accepted):
+    """Return False to use the original dialog when running main.py directly."""
+    executable = native_executable()
+    if not executable:
+        return False
+    window = owner.window()
+    process = native_process(owner)
     window.setEnabled(False)
 
     def done(code, status):

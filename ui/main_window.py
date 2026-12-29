@@ -17,6 +17,8 @@ from core.transfers import copy_batch
 from ui.chmod_dialog import ChmodDialog
 from ui.commander_pane import ACTIONS, CommanderPane, file_size
 from ui.native_dialogs import open_native
+from ui.native_manager import ManagerHost
+from ui.native_storage import NativeStore
 from ui.session_manager import SessionManager, confirm_host
 from ui.settings_dialog import SettingsDialog, load_preferences
 from ui.viewer_dialog import Preview, ViewerDialog, load_preview
@@ -397,6 +399,10 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(sequence), self).activated.connect(slot)
 
     def manager(self):
+        if isinstance(self.store, NativeStore):
+            if not self.findChild(ManagerHost):
+                ManagerHost(self).start()
+            return
         dialog = SessionManager(self.store, self, settings=self.settings)
         dialog.settings_requested.connect(lambda: self.configure(dialog))
         dialog.editor.global_proxy_settings.clicked.connect(lambda: self.configure(dialog, proxy=True))
@@ -410,7 +416,8 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self.settings, self.settings_path, parent)
         if proxy:
             dialog.nav.setCurrentRow(dialog.proxy_index)
-        if dialog.exec():
+        accepted = dialog.exec()
+        if accepted:
             if self.settings.show_hidden != dialog.settings.show_hidden:
                 self.hidden = dialog.settings.show_hidden
             self.settings = dialog.settings
@@ -420,6 +427,7 @@ class MainWindow(QMainWindow):
                 self.tabs.widget(i).apply_settings(self.settings, self.hidden)
             self.settings_changed.emit()
         dialog.deleteLater()
+        return bool(accepted)
 
     def upload_changes(self):
         page = self.tabs.currentWidget()

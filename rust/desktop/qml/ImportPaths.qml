@@ -5,12 +5,18 @@ import TwinSCP
 
 ApplicationWindow {
     id: root
+    property bool embedded: false
+    signal pathsChosen(string source, string target)
 
     function submit(): void {
-        if (dialog.acceptPaths(source.text, target.text))
+        if (embedded && !!source.text === !!target.text) {
+            pathsChosen(source.text, target.text);
             root.close();
-        else
+        } else if (!embedded && dialog.acceptPaths(source.text, target.text)) {
+            root.close();
+        } else {
             errorLabel.visible = true;
+        }
     }
 
     title: qsTr("Замена префикса пути")

@@ -15,6 +15,25 @@ use cxx_qt_lib::{QGuiApplication, QMap, QQmlApplicationEngine, QString, QUrl, QV
 use serde::{Deserialize, Serialize};
 use twinscp_core::{permissions::Mode, winscp};
 
+fn host(request: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    use std::io::Write;
+    {
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &request)?;
+        // Release the form before waiting for a potentially long network probe.
+        drop(request);
+        out.write_all(b"\n")?;
+        out.flush()?;
+    }
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let mut reply: serde_json::Value = serde_json::from_str(&line)?;
+    if let Some(message) = reply["error"].as_str() {
+        anyhow::bail!("{message}");
+    }
+    Ok(reply["result"].take())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "dialog", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -51,24 +70,7 @@ fn dialog(request: &Request) -> Result<Reply, String> {
         }
         Request::Import { .. } => "qrc:/qt/qml/TwinSCP/qml/ImportPaths.qml",
     };
-    {
-        let mut app = QGuiApplication::new();
-        let mut engine = QQmlApplicationEngine::new();
-        let mut engine = engine.as_mut().ok_or("Не удалось запустить QML.")?;
-        let failed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&failed);
-        let _guard = engine.as_mut().on_object_creation_failed(move |_, _| {
-            flag.store(true, Ordering::Relaxed);
-        });
-        engine.as_mut().set_initial_properties(&properties);
-        engine.load(&QUrl::from(url));
-        if failed.load(Ordering::Relaxed) {
-            return Err("Не удалось открыть окно TwinSCP.".into());
-        }
-        if app.as_mut().ok_or("Не удалось запустить Qt.")?.exec() != 0 {
-            return Err("Ошибка выполнения Qt.".into());
-        }
-    }
+    run_qml(url, &properties)?;
 
     // The parent uses QProcess asynchronously. Do filesystem work only after
     // the dialog's event loop has exited, with no live GUI objects.
@@ -85,9 +87,48 @@ fn dialog(request: &Request) -> Result<Reply, String> {
     }
 }
 
+fn run_qml(
+    url: &str,
+    properties: &QMap<cxx_qt_lib::QMapPair_QString_QVariant>,
+) -> Result<(), String> {
+    let mut app = QGuiApplication::new();
+    let mut engine = QQmlApplicationEngine::new();
+    let mut engine = engine.as_mut().ok_or("Не удалось запустить QML.")?;
+    let failed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&failed);
+    let _guard = engine.as_mut().on_object_creation_failed(move |_, _| {
+        flag.store(true, Ordering::Relaxed);
+    });
+    engine.as_mut().set_initial_properties(properties);
+    engine.load(&QUrl::from(url));
+    if failed.load(Ordering::Relaxed) {
+        return Err("Не удалось открыть окно TwinSCP.".into());
+    }
+    if app.as_mut().ok_or("Не удалось запустить Qt.")?.exec() != 0 {
+        return Err("Ошибка выполнения Qt.".into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     if let Some(arg) = args.next() {
+        if arg == "--manager" {
+            run_qml(
+                "qrc:/qt/qml/TwinSCP/qml/SessionManager.qml",
+                &QMap::default(),
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if arg == "--storage" {
+            let input = serde_json::from_reader(io::stdin().lock())?;
+            let reply = match twinscp_core::storage::request(input) {
+                Ok(result) => serde_json::json!({"result":result}),
+                Err(error) => serde_json::json!({"error":error.to_string()}),
+            };
+            serde_json::to_writer(io::stdout().lock(), &reply)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if arg != "--dialog" || args.next().is_some() {
             return Err("Запустите TwinSCP без аргументов.".into());
         }
@@ -97,8 +138,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // During the migration the existing application still owns the session
-    // store, keyring, network connections and all tab lifetimes.
+    // The Widgets application still owns the keyring, connections and tabs.
     let python = if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
