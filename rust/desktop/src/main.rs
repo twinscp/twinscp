@@ -5,8 +5,8 @@ mod viewer;
 
 use std::{
     env, fs, io,
-    path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    path::PathBuf,
+    process::ExitCode,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -41,13 +41,24 @@ fn host(request: serde_json::Value) -> anyhow::Result<serde_json::Value> {
 #[derive(Deserialize)]
 #[serde(tag = "dialog", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Permissions { path: String, mode: Option<u16> },
-    Import { path: PathBuf },
+    Message {
+        caption: String,
+        text: String,
+        question: bool,
+    },
+    Permissions {
+        path: String,
+        mode: Option<u16>,
+    },
+    Import {
+        path: PathBuf,
+    },
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Reply {
+    Confirmed(bool),
     Permissions { mode: u16 },
     Imported(winscp::Import),
     Error { error: String },
@@ -57,6 +68,17 @@ enum Reply {
 fn dialog(request: &Request) -> Result<Reply, String> {
     let mut properties = QMap::default();
     let url = match request {
+        Request::Message {
+            caption,
+            text,
+            question,
+        } => {
+            for (key, value) in [("caption", caption), ("message", text)] {
+                properties.insert(QString::from(key), QVariant::from(&QString::from(value)));
+            }
+            properties.insert(QString::from("question"), QVariant::from(question));
+            "qrc:/qt/qml/TwinSCP/qml/Message.qml"
+        }
         Request::Permissions { path, mode } => {
             let digits = match mode {
                 Some(n) => Mode::new(*n).ok_or("Недопустимый режим доступа.")?.octal(),
@@ -76,9 +98,12 @@ fn dialog(request: &Request) -> Result<Reply, String> {
     };
     run_qml(url, &properties)?;
 
-    // The parent uses QProcess asynchronously. Do filesystem work only after
+    // Do filesystem work in the dialog process only after
     // the dialog's event loop has exited, with no live GUI objects.
     match (request, CHOICE.get()) {
+        (Request::Message { question: true, .. }, Some(Choice::Confirmed)) => {
+            Ok(Reply::Confirmed(true))
+        }
         (_, None) => Ok(Reply::Cancelled),
         (Request::Permissions { .. }, Some(Choice::Permissions(mode))) => {
             Ok(Reply::Permissions { mode: mode.bits() })
@@ -169,23 +194,6 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // The Python host coordinates the Rust worker lifetimes.
-    let python = if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    };
-    if !Path::new("main.py").is_file() || !Path::new(python).is_file() {
-        return Err("Запустите из корня TwinSCP после установки зависимостей в .venv.".into());
-    }
-    let status = Command::new(python)
-        .arg("main.py")
-        .arg("--native-dialogs")
-        .arg(env::current_exe()?)
-        .status()?;
-    Ok(if status.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    twinscp_app::run()?;
+    Ok(ExitCode::SUCCESS)
 }

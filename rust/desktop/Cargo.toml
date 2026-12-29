@@ -11,6 +11,7 @@ name = "dialogs"
 harness = false
 
 [dependencies]
+twinscp-app = { path = "../app" }
 anyhow = "1"
 twinscp-core = { path = "../core" }
 twinscp-vault = { path = "../vault" }

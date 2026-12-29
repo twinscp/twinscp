@@ -2,21 +2,25 @@
 
 TwinSCP is an independent open-source project inspired by WinSCP and is not affiliated with or endorsed by WinSCP or Martin Přikryl.
 
-Двухпанельный клиент SFTP, SCP, FTP и FTPS для Python 3.11+. Реализованы этапы 1–4 из SPEC.md.
-Для интерфейса достаточно PySide6-Essentials.
+Двухпанельный клиент SFTP, SCP, FTP и FTPS. Реализованы этапы 1–4 из SPEC.md.
 
 ## Перенос на Rust и Qt Quick
 
-В ветке `migration/rust-cxx-qt` на Rust, CXX-Qt и QML работают главное окно
+В ветке `migration/rust-cxx-qt` приложение запускается на Rust без Python, PySide6 и `.venv`.
+Координатор запускает окна и файловые процессы из того же исполняемого файла.
+На Rust, CXX-Qt и QML работают главное окно
 с двумя файловыми панелями и вкладками, менеджер сессий, общие настройки, импорт WinSCP.ini,
 просмотрщик по F3 и редактор прав доступа по F9. Сетевые подключения SFTP, SCP, FTP и FTPS,
 работа с каталогами, запуск внешнего редактора по F4, отслеживание изменений
 и передача файлов выполняются на Rust. Rust работает с системным хранилищем паролей,
-читает и сохраняет `sessions.json` и `settings.json`. Для Windows после настройки окружения выполните
-`.\scripts\rust.ps1`. [Сборка, проверки и границы переноса](rust/README.md).
-Прямой запуск через `main.py` сохраняет исходную реализацию на Python и PySide6.
+читает и сохраняет `sessions.json` и `settings.json`.
+[Сборка, проверки и границы переноса](rust/README.md).
 
 ## Запуск
+
+Для нативного клиента в PowerShell из корня проекта выполните `.\scripts\rust.ps1` с настроенным SDK. На Linux и macOS используйте `cargo run --locked -p twinscp` с установленным Qt 6. Собранный `twinscp` можно запускать из другого каталога при наличии библиотек и плагинов Qt.
+
+### Исходный клиент Python
 
 В PowerShell из каталога проекта при установленном Python 3.11+:
 

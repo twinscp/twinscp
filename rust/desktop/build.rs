@@ -5,6 +5,7 @@ fn main() {
         QmlModule::new("TwinSCP")
             .depend("QtQml.Models")
             .qml_file("qml/Permissions.qml")
+            .qml_file("qml/Message.qml")
             .qml_file("qml/ImportPaths.qml")
             .qml_file("qml/FormField.qml")
             .qml_file("qml/NumberField.qml")

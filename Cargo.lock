@@ -2792,8 +2792,27 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "twinscp-app",
  "twinscp-core",
  "twinscp-transfer",
+ "twinscp-vault",
+]
+
+[[package]]
+name = "twinscp-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "chrono",
+ "getrandom 0.4.4",
+ "hmac 0.13.0",
+ "serde",
+ "serde_json",
+ "sha1",
+ "ssh-key",
+ "tempfile",
+ "twinscp-core",
  "twinscp-vault",
 ]
 

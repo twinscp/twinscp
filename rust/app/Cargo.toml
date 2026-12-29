@@ -1,0 +1,29 @@
+[package]
+name = "twinscp-app"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[[test]]
+name = "supervisor"
+harness = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+getrandom = "0.4"
+hmac = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+ssh-key = { version = "0.7", default-features = false, features = ["std", "sha2", "ecdsa"] }
+twinscp-core = { path = "../core" }
+twinscp-vault = { path = "../vault" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

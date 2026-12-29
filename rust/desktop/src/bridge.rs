@@ -14,6 +14,7 @@ use twinscp_core::permissions::Mode;
 
 // One process hosts exactly one dialog. Only owned values survive Qt teardown.
 pub enum Choice {
+    Confirmed,
     Permissions(Mode),
     Prefix { source: String, target: String },
 }
@@ -54,6 +55,9 @@ pub mod ffi {
         #[qproperty(QString, symbolic)]
         #[qproperty(bool, valid)]
         type DialogModel = super::DialogModelRust;
+
+        #[qinvokable]
+        fn confirm(&self);
 
         #[qinvokable]
         fn edit(self: Pin<&mut Self>, digits: &QString);
@@ -135,6 +139,11 @@ pub struct DialogModelRust {
 
 #[forbid(unsafe_code)]
 impl ffi::DialogModel {
+    #[allow(clippy::unused_self, reason = "Invoked on the dialog instance")]
+    pub fn confirm(&self) {
+        let _ = CHOICE.set(Choice::Confirmed);
+    }
+
     pub fn edit(mut self: Pin<&mut Self>, digits: &QString) {
         let parsed = Mode::parse(&digits.to_string());
         self.as_mut().set_octal(digits.clone());
