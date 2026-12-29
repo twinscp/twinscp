@@ -16,6 +16,7 @@ from core.sftp_client import Files, UnknownHost
 from core.transfers import copy_batch
 from ui.chmod_dialog import ChmodDialog
 from ui.commander_pane import ACTIONS, CommanderPane, file_size
+from ui.native_dialogs import open_native
 from ui.session_manager import SessionManager, confirm_host
 from ui.settings_dialog import SettingsDialog, load_preferences
 from ui.viewer_dialog import Preview, ViewerDialog, load_preview
@@ -249,15 +250,16 @@ class SessionTab(QWidget):
         def display(mode):
             if mode is not None:
                 pane.update_permissions(path, mode)
-            dialog = ChmodDialog(path, mode, self)
-            dialog.setAttribute(Qt.WA_DeleteOnClose)
 
-            def submit():
-                value = dialog.mode
+            def submit(value):
                 self.enqueue(Job(lambda: self.client.run(lambda ch: permissions(ch, path, value)),
                                  "Изменение прав…", lambda applied: pane.update_permissions(path, applied)))
 
-            dialog.accepted.connect(submit)
+            if open_native(self, {"dialog": "permissions", "path": path, "mode": mode}, submit):
+                return
+            dialog = ChmodDialog(path, mode, self)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.accepted.connect(lambda: submit(dialog.mode))
             dialog.open()
 
         self.enqueue(Job(lambda: self.client.run(lambda ch: permissions(ch, path)),

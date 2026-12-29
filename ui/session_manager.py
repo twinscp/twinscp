@@ -14,6 +14,7 @@ from core.client import create_client
 from core.session_store import Session, read_ini
 from core.sftp_client import UnknownHost
 from ui.connection_form import ConnectionForm
+from ui.native_dialogs import open_native
 from ui.settings_dialog import load_preferences
 from ui.worker import Events, Task
 
@@ -290,6 +291,8 @@ class SessionManager(QDialog):
         path = QFileDialog.getOpenFileName(self, "Импорт WinSCP", "", "WinSCP (*.ini);;Все (*)")[0]
         if not path:
             return
+        if open_native(self, {"dialog": "import", "path": path}, self.finish_import):
+            return
         dlg = QDialog(self)
         dlg.setWindowTitle("Замена префикса пути")
         form = QFormLayout(dlg)
@@ -312,11 +315,14 @@ class SessionManager(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, "Ошибка импорта", str(exc))
             return
+        self.finish_import(sessions, len(skipped_ftps))
+
+    def finish_import(self, sessions, skipped_ftps):
         for s in sessions:
             self.store.unique(s)
         if sessions:
             self.commit(sessions[0].id)
         message = f"Импортировано сессий: {len(sessions)}"
         if skipped_ftps:
-            message += f"\nПропущено сессий с неизвестным режимом FTPS: {len(skipped_ftps)}."
+            message += f"\nПропущено сессий с неизвестным режимом FTPS: {skipped_ftps}."
         QMessageBox.information(self, "WinSCP", message)

@@ -53,6 +53,8 @@ def apply_input_style(app):
 
 def main():
     app = QApplication(sys.argv)
+    if len(sys.argv) == 3 and sys.argv[1] == "--native-dialogs":
+        app.setProperty("nativeDialogs", sys.argv[2])
     app.setApplicationName("TwinSCP")
     app.setOrganizationName("TwinSCP")
     apply_input_style(app)

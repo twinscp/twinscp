@@ -5,6 +5,14 @@ TwinSCP is an independent open-source project inspired by WinSCP and is not affi
 Двухпанельный клиент SFTP, SCP, FTP и FTPS для Python 3.11+. Реализованы этапы 1–4 из SPEC.md.
 Для интерфейса достаточно PySide6-Essentials.
 
+## Перенос на Rust и Qt Quick
+
+В ветке `migration/rust-cxx-qt` можно запустить тот же клиент с двумя окнами
+на Rust, CXX-Qt и QML. Это замена префикса при импорте WinSCP.ini и редактор
+прав доступа по F9. Для Windows после настройки окружения выполните
+`.\scripts\rust.ps1`. [Сборка, проверки и границы переноса](rust/README.md).
+Обычный запуск через `main.py` сохраняет версию обоих окон на PySide6.
+
 ## Запуск
 
 В PowerShell из каталога проекта при установленном Python 3.11+:

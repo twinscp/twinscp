@@ -2,6 +2,10 @@
 __pycache__/
 *.py[cod]
 /twinscp-test.pem
+/target/
+/.qmlls.ini
+/rust/desktop/.qmlls.ini
+/.rust-review-results/
 
 /.agents/
 /.codex/
