@@ -1,5 +1,6 @@
 """Qt Quick workspace and job bridge against a temporary explicit FTPS server."""
 import os
+import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -26,7 +27,18 @@ class NativeWorkspace(FTPFixture):
         self.exit = self.enterContext(patch.object(QApplication, "exit"))
         self.store.unique(self.session)
         self.store.save()
+        self.root = self.local.parent
+        self.enterContext(patch.dict(os.environ, TMP=str(self.root), TEMP=str(self.root), TMPDIR=str(self.root)))
         self.host = WorkspaceHost(NativeStore(self.store.path))
+        self.marker = self.root / "editor path"
+        script = self.root / "test editor.py"
+        script.write_text(
+            "from pathlib import Path\nimport sys\n"
+            "out = Path(sys.argv[1])\n"
+            "out.with_suffix('.tmp').write_text(sys.argv[2], encoding='utf8')\n"
+            "out.with_suffix('.tmp').replace(out)\n", encoding="utf8")
+        command = f'"{sys.executable}" "{script}" "{self.marker}" "{{file}}"'
+        self.host.settings = replace(self.host.settings, editor=command)
         self.host.manager = lambda: self.host.open_session(self.session)
         self.addCleanup(self.stop_workspace)
 
@@ -70,11 +82,99 @@ class NativeWorkspace(FTPFixture):
         self.wait(lambda: not page.busy)
         self.assertEqual((self.local / target.name).read_bytes(), target.read_bytes())
 
-    def edit(self, page, name):
-        with patch("core.file_watcher.launch_editor") as launch:
-            self.host.handle(self.action(page, page.right, 4, name))
-            self.wait(lambda: launch.called)
-            return launch.call_args.args[0]
+    def edit(self, page, name, remote=True):
+        self.marker.unlink(missing_ok=True)
+        self.host.handle(self.action(page, page.right if remote else page.left, 4, name))
+        self.wait(self.marker.exists)
+        return Path(self.marker.read_text(encoding="utf8"))
+
+    def test_local_editor_and_remote_reopen(self):
+        target = self.local / "имя файла & test.txt"
+        target.write_bytes(b"local")
+        other = self.remote / target.name
+        other.write_bytes(b"remote")
+        page = self.start_workspace()
+        self.assertEqual(self.edit(page, target.name, False), target)
+        local = self.edit(page, other.name)
+        self.assertEqual(local.read_bytes(), b"remote")
+        self.assertEqual(self.edit(page, other.name), local)
+        self.assertEqual(self.handler.commands.count("RETR"), 1)
+        self.assertEqual(target.read_bytes(), b"local")
+
+    def test_remote_preview_opens_in_qml_and_releases_snapshot(self):
+        target = self.remote / "просмотр.txt"
+        target.write_text("Пример", encoding="cp1251")
+        page = self.start_workspace()
+        with patch.object(self.host, "send", wraps=self.host.send) as sent:
+            self.host.handle(self.action(page, page.right, 3, target.name))
+            self.wait(lambda: not page.busy)
+            data = next(c.kwargs for c in sent.call_args_list if c.args == ("preview",))
+            self.assertEqual(data["path"], "/" + target.name)
+            self.wait(lambda: not Path(data["local"]).exists())
+            self.assertEqual(self.handler.commands.count("RETR"), 1)
+        self.assertFalse(page.editor)
+        self.assertFalse(page.editing)
+
+    def test_atomic_save_and_final_pass(self):
+        target = self.remote / "edited.txt"
+        target.write_bytes(b"before")
+        page = self.start_workspace()
+        local = self.edit(page, target.name)
+        saved = local.stat()
+        temp = local.with_suffix(".tmp")
+        for revision in [b"draft!"] * 9 + [b"atomic"]:
+            temp.write_bytes(revision)
+            os.utime(temp, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+            temp.replace(local)
+        self.wait(lambda: target.exists() and target.read_bytes() == b"atomic")
+        local.write_bytes(b"latest")
+        os.utime(local, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+        self.host.retire(page.tab)
+        self.wait(lambda: not self.host.retiring)
+        self.assertEqual(target.read_bytes(), b"latest")
+        self.assertFalse(local.exists())
+
+    def test_error_keeps_working_copy(self):
+        target = self.remote / "protected.txt"
+        target.write_bytes(b"remote")
+        page = self.start_workspace()
+        page.edit_error.disconnect(self.host.edit_error)
+        errors = []
+        page.edit_error.connect(errors.append)
+        local = self.edit(page, target.name)
+        target.unlink()
+        target.mkdir()
+        local.write_bytes(b"recover this")
+        self.wait(lambda: page.unsent and errors)
+        self.assertIn(str(local), errors[0])
+        self.assertEqual(self.edit(page, target.name), local)
+        self.host.retire(page.tab)
+        self.wait(lambda: not self.host.retiring)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(local.read_bytes(), b"recover this")
+        self.assertTrue(target.is_dir())
+
+    def test_close_with_synced_and_unsent_copies(self):
+        for name in ("clean.txt", "dirty.txt"):
+            (self.remote / name).write_bytes(b"before")
+        page = self.start_workspace()
+        page.apply_settings(replace(page.settings, auto_upload=False, retention_days=2))
+        clean = self.edit(page, "clean.txt")
+        dirty = self.edit(page, "dirty.txt")
+        dirty.write_bytes(b"do not delete")
+        self.wait(lambda: page.unsent)
+        page.apply_settings(replace(page.settings, auto_upload=True))
+        with patch.object(self.host, "notice") as notice:
+            self.host.retire(page.tab)
+            self.wait(lambda: not self.host.retiring)
+            self.assertIn(str(dirty), notice.call_args.args[1])
+            self.assertNotIn(str(clean), notice.call_args.args[1])
+        self.assertEqual(dirty.read_bytes(), b"do not delete")
+        self.assertEqual((self.remote / dirty.name).read_bytes(), b"before")
+        self.assertTrue(clean.is_file())
+        root = dirty.parent.parent
+        self.assertTrue((root / (".synced-" + clean.parent.name)).exists())
+        self.assertFalse((root / ".synced").exists())
 
     def test_manual_upload(self):
         target = self.remote / "manual.txt"

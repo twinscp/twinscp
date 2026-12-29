@@ -3,6 +3,67 @@ import QtQuick
 QtObject {
     id: test
 
+    required property string textPath
+    required property string imagePath
+    property Viewer textView: Viewer {
+        localPath: test.textPath
+        original: localPath
+        prefs: ({fontSize: 13, tabWidth: 3, wrapText: false})
+    }
+    property Viewer imageView: Viewer {
+        localPath: test.imagePath
+        original: localPath
+        prefs: ({fitImage: false})
+    }
+    property int viewerStep: 0
+    property Timer previewCheck: Timer {
+        repeat: true
+        interval: 25
+        onTriggered: test.checkViewers()
+    }
+
+    function checkViewers() {
+        if (imageView.loading || textView.loading)
+            return;
+        try {
+            const text = find(textView.contentItem, "previewText");
+            const back = find(textView.contentItem, "previousPage");
+            const next = find(textView.contentItem, "nextPage");
+            const image = find(imageView.contentItem, "previewImage");
+            check(!textView.error && !imageView.error, "preview read error");
+            switch (viewerStep++) {
+            case 0:
+                check(text.readOnly && text.font.pointSize === 13 && text.text.length === 262144, "page size and font");
+                check(next.enabled && !back.enabled && textView.description.startsWith("UTF-8"), "page controls");
+                check(imageView.description.startsWith("2 × 1 px") && image.zoom === 1, "image dimensions");
+                find(imageView.contentItem, "fitImage").click();
+                check(image.fit, "fit button");
+                image.zoomAt(120, 10, 10);
+                check(image.zoom === 64, "zoom limit");
+                find(imageView.contentItem, "actualSize").click();
+                check(image.zoom === 1, "100% button");
+                next.click();
+                break;
+            case 1:
+                check(text.text === "Хвост" && !next.enabled && back.enabled, "next page");
+                textView.prefs = {wrapText: true, fontSize: 11, tabWidth: 8};
+                check(text.wrapMode === TextEdit.Wrap && text.font.pointSize === 11, "live viewer settings");
+                textView.prefs = {wrapText: false};
+                back.click();
+                break;
+            default:
+                check(text.text.length === 262144 && !back.enabled && next.enabled, "previous page");
+                previewCheck.stop();
+                textView.close();
+                imageView.close();
+                Qt.exit(0);
+            }
+        } catch (error) {
+            console.error(error, error.stack);
+            Qt.exit(1);
+        }
+    }
+
     property Permissions editor: Permissions {
         filePath: "/srv/site/index.html"
         initialMode: "4755"
@@ -197,7 +258,7 @@ QtObject {
             zero.textEdited();
             check(apply.enabled, "explicit zero is valid");
             apply.click();
-            Qt.exit(0);
+            previewCheck.start();
         } catch (error) {
             console.error(error);
             Qt.exit(1);

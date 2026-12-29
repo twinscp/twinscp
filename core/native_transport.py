@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from queue import SimpleQueue
@@ -35,7 +36,8 @@ def _frame(data):
 class _Worker:
     """Multiplex replies without serializing navigation behind an active copy."""
 
-    def __init__(self, executable, config):
+    def __init__(self, executable, config, notify):
+        self.notify = notify
         self.lock = Lock()
         self.write_lock = Lock()
         self.pending = {}
@@ -59,6 +61,10 @@ class _Worker:
         try:
             for line in self.process.stdout:
                 reply = json.loads(line)
+                if "event" in reply:
+                    if self.notify:
+                        self.notify(reply)
+                    continue
                 with self.lock:
                     queue = self.pending.get(reply["id"])
                 if queue is not None:
@@ -105,6 +111,8 @@ class _Worker:
 
 class NativeTransport:
     def __init__(self, session, settings, executable):
+        self.notify = None
+        self.controls = ThreadPoolExecutor(max_workers=1, thread_name_prefix="twinscp-control")
         self.session = settings.resolve_proxy(session)
         self.executable = executable
         self.lock = Lock()
@@ -175,12 +183,12 @@ class NativeTransport:
                 self.worker.close()
                 self.worker = None
             if self.worker is None:
-                self.worker = _Worker(self.executable, self._config())
+                self.worker = _Worker(self.executable, self._config(), self.notify)
             worker = self.worker
         reply = worker.call(op, progress, **data)
         if "unknown" in reply:
             # Retry in a fresh process only after confirmation, pinned to this key.
-            self.close()
+            self._disconnect()
             kind, encoded, *_ = reply["unknown"].split()
             key = paramiko.PKey.from_type_string(kind, base64.b64decode(encoded, validate=True))
             raise UnknownHost(self.host, key)
@@ -199,7 +207,21 @@ class NativeTransport:
         result = self.request("upload", path=path, local=str(local))
         return SimpleNamespace(st_size=result["size"], st_mtime=result["modified"])
 
+    def post(self, op, **data):
+        """Keep short control messages ordered, independently of navigation and F5."""
+        def deliver():
+            try:
+                self.request(op, **data)
+            except Exception as exc:
+                if self.notify:
+                    self.notify(dict(event="error", message=str(exc)))
+        self.controls.submit(deliver)
+
     def close(self):
+        self.controls.shutdown(wait=True)
+        self._disconnect()
+
+    def _disconnect(self):
         with self.lock:
             worker, self.worker = self.worker, None
         if worker:

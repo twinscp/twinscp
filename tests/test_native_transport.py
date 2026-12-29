@@ -1,10 +1,13 @@
 """Real loopback protocol tests. TWINSCP_TEST_NATIVE selects the Rust executable."""
 import os
+import sys
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from queue import Queue
 from time import sleep
 from unittest.mock import patch
 
@@ -148,6 +151,53 @@ class NativeSSH(unittest.TestCase):
         self.enterContext(patch("core.sftp_client.HOSTS", self.hosts))
         self.session = Session(host="127.0.0.1", user="dev", password="test", port=self.server.port,
                                use_config=False, remember_host=True, local=str(self.server.local))
+
+    def test_save_during_upload_uses_a_stable_snapshot(self):
+        target = self.server.remote / "edit.txt"
+        target.write_bytes(b"old")
+        script = self.server.local / "editor.py"
+        marker = self.server.local / "opened"
+        script.write_text(
+            "from pathlib import Path\nimport sys\n"
+            "Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf8')\n"
+            "Path(sys.argv[2]).write_bytes(b'first')\n", encoding="utf8")
+        options = dict(editor=f'"{sys.executable}" "{script}" "{marker}"', auto_upload=True,
+                       retention_days=0)
+        events = Queue()
+        started = threading.Event()
+        resume = threading.Event()
+        original = test_commander.Sandbox.open
+
+        def delayed(server, path, flags, attr):
+            if flags & os.O_WRONLY:
+                started.set()
+                resume.wait(6)
+            return original(server, path, flags, attr)
+
+        with client(self.session) as transport, patch.object(test_commander.Sandbox, "open", delayed):
+            transport.notify = events.put
+            with self.assertRaises(UnknownHost) as first:
+                transport.request("probe")
+            transport.trust(first.exception)
+            transport.request("probe")
+            transport.request("editor", action=dict(kind="open", path="/edit.txt", remote=True,
+                                                     settings=options))
+            try:
+                self.assertTrue(started.wait(6))
+                local = Path(marker.read_text(encoding="utf8"))
+                for i in range(10):
+                    tmp = local.with_suffix(".tmp")
+                    tmp.write_bytes(str(i).encode())
+                    tmp.replace(local)
+                self.assertEqual(transport.listing(True, "/two", "")[0], "/two")
+            finally:
+                resume.set()
+            for length in (5, 1):
+                event = events.get(timeout=6)
+                self.assertEqual(event["event"], "uploaded", event)
+                self.assertEqual(event["attrs"]["size"], length)
+            self.assertEqual(target.read_bytes(), b"9")
+        self.assertFalse(local.exists())
 
     def test_trust_and_reject_mismatch(self):
         with client(replace(self.session, strict=True)) as transport, self.assertRaises(OSError):

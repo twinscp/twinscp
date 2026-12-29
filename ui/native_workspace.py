@@ -1,7 +1,7 @@
 """Transport and editor services for the Qt Quick main window.
 
 The QML process owns the presentation, tab order and selection. SessionJobs
-routes work to a Rust transport per tab and the shared editor lifecycle.
+routes work to a Rust transport and editor queue per tab.
 No Widgets main window, trees, splitter or tab bar are created in this mode.
 """
 import json
@@ -9,13 +9,14 @@ import os
 import posixpath
 import stat
 from datetime import datetime
+from types import SimpleNamespace
 
 from PySide6.QtCore import QEvent, QProcess, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 from core.native_transport import NativeTransport
 from ui.commander_pane import file_date, file_size
-from ui.main_window import SessionJobs
+from ui.main_window import Job, SessionJobs
 from ui.native_dialogs import native_executable, native_process
 from ui.native_manager import ManagerHost
 from ui.settings_dialog import SettingsDialog, load_preferences
@@ -121,9 +122,14 @@ class Directory:
 class NativeSession(SessionJobs):
     """Own only the work and secondary dialog lifetimes of one native tab."""
 
+    worker_event = Signal(object)
+
     def __init__(self, host, tab, session):
         super().__init__(session, host.settings,
                          transport=NativeTransport(session, host.settings, native_executable()))
+        self.worker_event.connect(self.on_worker_event)
+        self.client.notify = self.worker_event.emit
+        self.editing = False
         self.host = host
         self.tab = tab
         self.left = Directory(self, False)
@@ -164,10 +170,48 @@ class NativeSession(SessionJobs):
     def chmod(self, pane):
         self.change_mode(pane, pane.current_entry())
 
+    def editor_options(self):
+        return dict(editor=self.settings.editor, auto_upload=self.settings.auto_upload,
+                    retention_days=self.settings.retention_days)
+
+    def apply_settings(self, settings):
+        self.settings = settings
+        if self.editing:
+            self.client.post("editor", action=dict(kind="configure", settings=self.editor_options()))
+
+    def open_file(self, pane, view):
+        entry = pane.current_entry()
+        if not entry or not stat.S_ISREG(entry.mode):
+            self.message = "Выберите обычный файл"
+            self.report()
+            return
+        path = pane.path.join(pane.folder, entry.name)
+        if view:
+            self.enqueue(Job(lambda: self.client.request("preview", path=path, remote=pane.remote),
+                             "Открытие файла…", lambda data: self.send("preview", **data)))
+        else:
+            self.editing = True
+            self.client.post("editor", action=dict(kind="open", path=path, remote=pane.remote,
+                                                   settings=self.editor_options()))
+
+    @Slot(object)
+    def on_worker_event(self, data):
+        if data["event"] == "unsent":
+            self.on_unsent(data["paths"])
+        elif data["event"] == "uploaded":
+            attrs = data["attrs"]
+            self.upload_finished(data["path"], SimpleNamespace(st_size=attrs["size"],
+                                                               st_mtime=attrs["modified"]))
+        elif data["event"] == "error":
+            self.edit_error.emit(data["message"])
+
     def handle(self, request):
+        if request["op"] == "release":
+            self.client.post("release", token=request["token"])
+            return
         if request["op"] == "upload":
-            if self.editor:
-                self.editor.upload_changes()
+            if self.editing:
+                self.client.post("editor", action=dict(kind="flush"))
             return
         pane, other = (self.right, self.left) if request["remote"] else (self.left, self.right)
         if (request["revision"] != pane.revision or
@@ -241,7 +285,9 @@ class WorkspaceHost(QWidget):
         prefs = self.settings
         self.send("settings", hidden=prefs.show_hidden, natural=prefs.natural_sort,
                   foldersByName=prefs.folders_by_name, bytes=prefs.size_in_bytes,
-                  swap=prefs.swap_panels, view=prefs.double_click == "view")
+                  swap=prefs.swap_panels, view=prefs.double_click == "view",
+                  wrapText=prefs.wrap_text, fontSize=prefs.font_size, tabWidth=prefs.tab_width,
+                  fitImage=prefs.fit_image, retentionDays=prefs.retention_days)
 
     def configure(self, parent, *, proxy=False):
         dialog = SettingsDialog(self.settings, self.settings_path, parent)
@@ -279,7 +325,13 @@ class WorkspaceHost(QWidget):
         self.send("uploaded", message=f"[{datetime.now():%H:%M:%S}] Загружено: {path} ({file_size(size)})")
 
     def edit_error(self, message):
-        QMessageBox.warning(self, "TwinSCP — редактирование", message)
+        self.notice("TwinSCP — редактирование", message)
+
+    def notice(self, title, message):
+        if self.disconnected:
+            QMessageBox.warning(self, title, message)
+        else:
+            self.send("notice", title=title, message=message)
 
     @Slot()
     def receive(self):
@@ -306,7 +358,7 @@ class WorkspaceHost(QWidget):
         elif op == "close":
             self.retire(request["tab"])
             self.save_history()
-        elif op in ("navigate", "action", "upload") and request["tab"] in self.pages:
+        elif op in ("navigate", "action", "upload", "release") and request["tab"] in self.pages:
             self.pages[request["tab"]].handle(request)
 
     def retire(self, tab):
@@ -334,9 +386,9 @@ class WorkspaceHost(QWidget):
     def retired(self):
         page = self.sender()
         if page.unsent:
-            QMessageBox.information(self, "TwinSCP — локальные копии",
-                                    "Изменения не отправлены. Рабочие копии сохранены на диске.\n\n"
-                                    + "\n".join(page.unsent))
+            self.notice("TwinSCP — локальные копии",
+                        "Изменения не отправлены. Рабочие копии сохранены на диске.\n\n"
+                        + "\n".join(page.unsent))
         self.retiring.discard(page)
         page.deleteLater()
         if self.exiting and not self.retiring and not self.saving:

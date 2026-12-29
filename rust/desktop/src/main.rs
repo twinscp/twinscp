@@ -1,5 +1,6 @@
 mod bridge;
 mod commander;
+mod viewer;
 
 use std::{
     env, fs, io,

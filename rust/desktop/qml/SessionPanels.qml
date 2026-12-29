@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
@@ -8,6 +9,7 @@ Item {
     required property bool swapped
     required property bool viewOnDoubleClick
     required property var commands
+    required property var prefs
     property bool serverActive: false
     property real fraction: 0.5
     property string message
@@ -21,10 +23,38 @@ Item {
     signal request(var data)
     signal prompt(var data, string folder)
 
+    ListModel { id: previews }
+    Instantiator {
+        model: previews
+        delegate: Viewer {
+            id: viewer
+            required property string token
+            required property int index
+            property bool retained: true
+            transientParent: root.Window.window
+            prefs: root.prefs
+            onReleased: {
+                if (retained) {
+                    retained = false;
+                    root.route({op: "release", token: token});
+                }
+            }
+            onClosing: {
+                released();
+                Qt.callLater(function() {
+                    if (viewer.index >= 0)
+                        previews.remove(viewer.index);
+                });
+            }
+        }
+    }
+
     function focusActive(): void { (serverActive ? server : local).focusFiles(); }
 
     function receive(data: var, rows: var): void {
-        if (data.op === "status") {
+        if (data.op === "preview") {
+            previews.append({original: data.path, localPath: data.local, token: data.token});
+        } else if (data.op === "status") {
             message = data.message;
             busy = data.busy;
             percent = data.percent;

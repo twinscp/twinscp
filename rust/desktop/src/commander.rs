@@ -41,6 +41,8 @@ mod ffi {
         #[qinvokable]
         fn start(self: Pin<&mut Self>) -> bool;
         #[qinvokable]
+        fn expire(&self, days: i32);
+        #[qinvokable]
         fn send(&self, request: &QString) -> bool;
         #[qsignal]
         fn arrived(self: Pin<&mut Self>, header: QString, rows: QByteArray);
@@ -159,6 +161,16 @@ impl ffi::WorkspaceModel {
         }
         self.as_mut().rust_mut().sender = Some(tx);
         true
+    }
+
+    pub fn expire(&self, days: i32) {
+        if self.sender.is_some()
+            && let Ok(days @ 0..=365) = u16::try_from(days)
+        {
+            let _ = thread::Builder::new()
+                .name("expire-edits".into())
+                .spawn(move || twinscp_transfer::expire_copies(days));
+        }
     }
 
     pub fn send(&self, request: &QString) -> bool {

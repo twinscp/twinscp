@@ -135,7 +135,7 @@ pub fn temporary(folder: &str) -> String {
     )
 }
 
-fn text(path: &Path) -> Result<String> {
+pub fn text(path: &Path) -> Result<String> {
     Ok(path
         .to_str()
         .context("Путь не представим в UTF-8")?

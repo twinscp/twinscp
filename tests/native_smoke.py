@@ -1,6 +1,8 @@
 """Roundtrip against the project's isolated Docker Compose services."""
 import os
 import subprocess
+import sys
+from queue import Empty, Queue
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +16,8 @@ from tests.docker_smoke import LOGIN, DATA
 
 
 def roundtrip(client, root):
+    events = Queue()
+    client.notify = events.put
     home = client.request("probe").rstrip("/") or "/"
     name = "Тест ' $x ; " + uuid4().hex
     source = root / "source"
@@ -58,11 +62,31 @@ def roundtrip(client, root):
         assert mode is not None
         assert client.request("permissions", path=path, mode=0o640) == 0o640
         assert client.request("permissions", path=path) == 0o640
-        snapshot = root / "snapshot"
-        client.download(path, snapshot)
+        preview = client.request("preview", path=path, remote=True)
+        snapshot = Path(preview["local"])
         assert snapshot.read_bytes() == b"before"
-        snapshot.write_bytes(b"updated")
-        assert client.upload(path, snapshot).st_size == 7
+        client.request("release", token=preview["token"])
+        assert not snapshot.exists()
+
+        editor = root / "test editor.py"
+        editor.write_text(
+            "from pathlib import Path\nimport sys\n"
+            "sys.stderr = Path(__file__).with_suffix('.log').open('w', encoding='utf8')\n"
+            "p = Path(sys.argv[1])\n"
+            "p.with_suffix('.tmp').write_bytes(b'updated')\n"
+            "p.with_suffix('.tmp').replace(p)\n"
+            "Path(__file__).with_suffix('.saved').touch()\n", encoding="utf8")
+        options = dict(editor=f'"{sys.executable}" "{editor}" "{{file}}"',
+                       auto_upload=True, retention_days=0)
+        client.request("editor", action=dict(kind="open", path=path, remote=True, settings=options))
+        try:
+            result = events.get(timeout=15)
+        except Empty as exc:
+            saved = editor.with_suffix(".saved").exists()
+            log = editor.with_suffix(".log")
+            reason = log.read_text(encoding="utf8") if log.exists() else "test editor did not start"
+            raise AssertionError(f"Upload timed out (test editor saved = {saved}) {reason}") from exc
+        assert result["event"] == "uploaded" and result["attrs"]["size"] == 7, result
         client.request("copy", src=home, dst=str(download), names=[name], remote=True)
         result = download / name
         assert (result / "new" / "test.bin").read_bytes() == payload

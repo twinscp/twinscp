@@ -15,6 +15,7 @@ fn main() {
             .qml_file("qml/SessionTree.qml")
             .qml_file("qml/SessionManager.qml")
             .qml_file("qml/Workspace.qml")
+            .qml_file("qml/Viewer.qml")
             .qml_file("qml/SessionStrip.qml")
             .qml_file("qml/SessionPanels.qml")
             .qml_file("qml/FilePane.qml")
@@ -26,6 +27,6 @@ fn main() {
     .qt_module("Network")
     .qt_module("Quick")
     .qrc("controls.qrc")
-    .files(["src/bridge.rs", "src/commander.rs"])
+    .files(["src/bridge.rs", "src/commander.rs", "src/viewer.rs"])
     .build();
 }

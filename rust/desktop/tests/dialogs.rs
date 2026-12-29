@@ -8,6 +8,8 @@ mod bridge;
 
 #[path = "../src/commander.rs"]
 mod commander;
+#[path = "../src/viewer.rs"]
+mod viewer;
 
 use std::sync::{
     Arc,
@@ -15,7 +17,9 @@ use std::sync::{
 };
 
 use bridge::{CHOICE, Choice};
-use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
+use cxx_qt_lib::{
+    QByteArray, QGuiApplication, QMap, QQmlApplicationEngine, QString, QUrl, QVariant,
+};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::OnceLock};
 
@@ -47,6 +51,20 @@ fn main() {
     let _guard = engine.pin_mut().on_object_creation_failed(move |_, _| {
         flag.store(true, Ordering::Relaxed);
     });
+    let text_path = tmp.path().join("текст #1.txt");
+    let picture_path = tmp.path().join("image #2");
+    let text = format!("{}Хвост", "abcd\txyz".repeat(32768));
+    std::fs::write(&text_path, text).unwrap();
+    // Portable pixmap with no extension, as in a remote snapshot.
+    std::fs::write(&picture_path, b"P3\n2 1\n255\n255 0 0 0 255 0\n").unwrap();
+    let mut props = QMap::default();
+    for (name, path) in [("textPath", text_path), ("imagePath", picture_path)] {
+        props.insert(
+            QString::from(name),
+            QVariant::from(&QString::from(path.to_str().unwrap())),
+        );
+    }
+    engine.pin_mut().set_initial_properties(&props);
     engine.pin_mut().load_data(
         &QByteArray::from(include_str!("Dialogs.qml")),
         &QUrl::from("qrc:/qt/qml/TwinSCP/qml/Dialogs.qml"),

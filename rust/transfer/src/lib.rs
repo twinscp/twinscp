@@ -3,13 +3,18 @@
 //! Only metadata and progress cross the IPC boundary.
 #![forbid(unsafe_code)]
 mod copy;
+mod editor;
 mod files;
 mod ftp;
+mod launcher;
 mod listing;
 mod pool;
 mod route;
 mod scp;
 mod ssh;
+mod workspace;
+
+pub use workspace::expire_copies;
 
 use anyhow::{Context, Result, ensure};
 use files::{FILE, Files};
@@ -74,6 +79,16 @@ enum Command {
     Permissions {
         path: String,
         mode: Option<u32>,
+    },
+    Editor {
+        action: editor::Action,
+    },
+    Preview {
+        path: String,
+        remote: bool,
+    },
+    Release {
+        token: String,
     },
     Download {
         path: String,
@@ -163,8 +178,51 @@ async fn filesystem(fs: &mut Files, command: Command) -> Result<Value> {
     }
 }
 
-async fn execute(pool: &Pool, request: Request) -> Result<Value> {
+type Previews = std::sync::Mutex<std::collections::HashMap<String, tempfile::TempDir>>;
+
+async fn remote(pool: &Pool, cmd: Command) -> Result<Value> {
+    let mut lease = pool.acquire(false).await?;
+    let result = filesystem(&mut lease.files, cmd).await?;
+    lease.reuse = true;
+    Ok(result)
+}
+
+async fn execute(pool: &Pool, previews: &Previews, request: Request) -> Result<Value> {
     match request.command {
+        Command::Preview {
+            path,
+            remote: fetch,
+        } => {
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            let local = if fetch {
+                let folder = workspace::temporary("view-")?;
+                let local = files::text(&folder.path().join("preview"))?;
+                remote(
+                    pool,
+                    Command::Download {
+                        path: path.clone(),
+                        local: local.clone(),
+                    },
+                )
+                .await?;
+                previews
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(token.clone(), folder);
+                local
+            } else {
+                path.clone()
+            };
+            Ok(json!({"token":token, "path":path, "local":local}))
+        }
+        Command::Release { token } => {
+            let temp = previews
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&token);
+            drop(temp);
+            Ok(Value::Null)
+        }
         Command::Proxy => {
             let start = Instant::now();
             let _socket = route::connect(&pool.session, pool.session.port).await?;
@@ -182,12 +240,7 @@ async fn execute(pool: &Pool, request: Request) -> Result<Value> {
         cmd @ (Command::List { remote: false, .. } | Command::Mutate { remote: false, .. }) => {
             filesystem(&mut Files::Local, cmd).await
         }
-        cmd => {
-            let mut lease = pool.acquire(false).await?;
-            let result = filesystem(&mut lease.files, cmd).await?;
-            lease.reuse = true;
-            Ok(result)
-        }
+        cmd => remote(pool, cmd).await,
     }
 }
 
@@ -198,9 +251,9 @@ fn emit(frame: &Value) {
     }
 }
 
-async fn respond(pool: Arc<Pool>, request: Request) {
+async fn respond(pool: Arc<Pool>, previews: Arc<Previews>, request: Request) {
     let id = request.id;
-    let frame = match execute(&pool, request).await {
+    let frame = match execute(&pool, &previews, request).await {
         Ok(value) => json!({"id":id,"result":value}),
         Err(e) => {
             if let Some(key) = e.downcast_ref::<ssh::UnknownKey>() {
@@ -253,6 +306,8 @@ async fn worker() -> Result<()> {
                 }
             }
         })?;
+    let mut editor = None;
+    let previews = Arc::new(Previews::default());
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -260,9 +315,20 @@ async fn worker() -> Result<()> {
             line = rx.recv(), if tasks.len() < 16 => {
                 let Some(line)=line else {break;};
                 let request: Request = serde_json::from_str(&line?)?;
-                tasks.spawn(respond(pool.clone(), request));
+                if let Command::Editor { action } = request.command {
+                    // Preserve the order of preferences, opens and flushes even
+                    // when the network pool is busy with concurrent transfers.
+                    let queue = editor.get_or_insert_with(|| editor::Queue::start(pool.clone()));
+                    queue.send(action)?;
+                    emit(&json!({"id":request.id,"result":null}));
+                } else {
+                    tasks.spawn(respond(pool.clone(), previews.clone(), request));
+                }
             }
         }
+    }
+    if let Some(editor) = editor {
+        editor.finish().await?;
     }
     while let Some(done) = tasks.join_next().await {
         done?;

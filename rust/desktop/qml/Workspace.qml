@@ -15,7 +15,7 @@ ApplicationWindow {
     property int current: -1
     property SessionPanels page: null
     readonly property int count: records.count
-    readonly property bool canAct: !blocked && !shuttingDown && !prompt.visible && !(page && page.menuOpen)
+    readonly property bool canAct: !blocked && !shuttingDown && !prompt.visible && !notice.visible && !(page && page.menuOpen)
     readonly property var commands: [qsTr("Просмотр"), qsTr("Редактировать"), qsTr("Копировать"),
                                      qsTr("Переместить / переименовать"), qsTr("Создать папку"),
                                      qsTr("Удалить"), qsTr("Права")]
@@ -87,9 +87,20 @@ ApplicationWindow {
             if (prefs.hidden !== event.hidden)
                 showHidden = event.hidden;
             prefs = event;
+            if (connectHost)
+                controller.expire(event.retentionDays);
             break;
         case "uploaded": bar.showUpload(event.message); break;
-        case "bye": finished = true; close(); break;
+        case "notice":
+            notices.append({caption: event.title, message: event.message});
+            if (notices.count === 1)
+                notice.present();
+            break;
+        case "bye":
+            finished = true;
+            if (!notices.count)
+                close();
+            break;
         default: {
             const i = indexOf(event.tab);
             if (i >= 0)
@@ -112,6 +123,12 @@ ApplicationWindow {
         onArrived: (header, rows) => root.receive(JSON.parse(header), rows)
         onDisconnected: { root.finished = true; root.close(); }
     }
+    Timer {
+        interval: 3600000
+        repeat: true
+        running: root.connectHost && root.prefs.retentionDays !== undefined
+        onTriggered: controller.expire(root.prefs.retentionDays)
+    }
     ListModel { id: records }
     Component.onCompleted: {
         if (connectHost) {
@@ -126,7 +143,9 @@ ApplicationWindow {
             Qt.exit(1);
     }
     onClosing: event => {
-        event.accepted = finished;
+        event.accepted = finished && !notices.count;
+        if (notices.count)
+            return;
         if (!finished && !shuttingDown && !blocked && !prompt.visible) {
             shuttingDown = true;
             request({op: "exit", order: JSON.parse(controller.shutdown())});
@@ -179,6 +198,7 @@ ApplicationWindow {
                 delegate: SessionPanels {
                     anchors.fill: parent
                     visible: tab === controller.active
+                    prefs: root.prefs
                     options: root.flags
                     swapped: !!root.prefs.swap
                     commands: root.commands
@@ -200,6 +220,42 @@ ApplicationWindow {
             onExitRequested: root.close()
         }
     }
+    // A shutdown acknowledgement may arrive before the user has read
+    // the recovery paths. Keep the workspace alive until the last notice.
+    ListModel { id: notices }
+    Dialog {
+        id: notice
+        objectName: "editorNotice"
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(540, root.width - 30)
+        standardButtons: Dialog.Ok
+        function present(): void {
+            title = notices.get(0).caption;
+            details.text = notices.get(0).message;
+            details.cursorPosition = 0;
+            open();
+        }
+        contentItem: ScrollView {
+            implicitHeight: Math.min(root.height * 0.6, details.implicitHeight)
+            clip: true
+            TextArea {
+                id: details
+                readOnly: true
+                selectByMouse: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+            }
+        }
+        onClosed: {
+            notices.remove(0);
+            if (notices.count)
+                present();
+            else if (root.finished)
+                root.close();
+        }
+    }
+
     FilePrompt {
         id: prompt
         onConfirmed: data => root.request(data)

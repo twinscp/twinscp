@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout,
 )
 
-from core.native_transport import NativeTransport
 from core.settings import Settings, temp_root
 from ui.commander_pane import file_size
 
@@ -65,11 +64,8 @@ def load_preview(path, client=None):
         if client:
             temp = tempfile.TemporaryDirectory(prefix="view-", dir=temp_root())
             local = Path(temp.name) / "preview"
-            if isinstance(client, NativeTransport):
-                client.download(path, local)
-            else:
-                with local.open("xb") as out:
-                    client.run(lambda channel: channel.getfo(path, out))
+            with local.open("xb") as out:
+                client.run(lambda channel: channel.getfo(path, out))
         else:
             local = Path(path)
         preview = Preview(path, local, local.stat().st_size, temporary=temp)
@@ -225,4 +221,3 @@ class ViewerDialog(QDialog):
         self.next.setEnabled(p.next_offset is not None)
         self.info.setText(info + (f"    ·    Страница {len(self.offsets)}" if paged else ""))
         self.text.setPlainText(p.text)
-

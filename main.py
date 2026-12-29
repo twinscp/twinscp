@@ -75,15 +75,15 @@ def main():
         days = window.settings.retention_days
         QThreadPool.globalInstance().start(lambda: expire_copies(days))
 
-    timer = QTimer(window)
-    timer.timeout.connect(cleanup)
-    timer.start(3600_000)
-    window.settings_changed.connect(cleanup)
-    cleanup()
     if isinstance(window, WorkspaceHost):
         app.setQuitOnLastWindowClosed(False)
         window.start()
     else:
+        timer = QTimer(window)
+        timer.timeout.connect(cleanup)
+        timer.start(3600_000)
+        window.settings_changed.connect(cleanup)
+        cleanup()
         window.show()
         QTimer.singleShot(0, window.manager)
     return app.exec()

@@ -16,7 +16,6 @@ from PySide6.QtCore import QProcess, QThread, Signal
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from core.native_transport import NativeTransport
 from core.session_store import CONFIG
 from core.settings import Settings, close_workspace, temp_root
 from core.sftp_client import validate_name
@@ -197,21 +196,15 @@ class FileWatcher(QThread):
             folder = self._workspace() / hashlib.sha256(path.encode()).hexdigest()
             folder.mkdir(exist_ok=True)
             local = folder / name
-            if isinstance(self.client, NativeTransport):
-                self.client.download(path, local)
-                with local.open("rb") as source:
-                    digest = hashlib.file_digest(source, "sha256").digest()
-            else:
-                with local.open("xb") as out:
-                    try:
-                        writer = DigestWriter(out)
-                        self.client.run(lambda sftp: sftp.getfo(path, writer))
-                    except Exception:
-                        out.close()
-                        local.unlink(missing_ok=True)
-                        raise
-                digest = writer.digest.digest()
-            self.documents[path] = Document(local, signature(local), digest)
+            with local.open("xb") as out:
+                try:
+                    writer = DigestWriter(out)
+                    self.client.run(lambda sftp: sftp.getfo(path, writer))
+                except Exception:
+                    out.close()
+                    local.unlink(missing_ok=True)
+                    raise
+            self.documents[path] = Document(local, signature(local), writer.digest.digest())
             self.changes.track(local)
         if not self.stopping.is_set():
             launch_editor(local, self.settings.editor)
@@ -219,9 +212,7 @@ class FileWatcher(QThread):
 
     def _upload(self, path, doc, version):
         # A later save must never modify the bytes already being transferred.
-        # A private directory gives the Rust worker a stable, reopenable path
-        # even on Windows, where TemporaryFile is delete-on-close.
-        with tempfile.TemporaryDirectory(dir=self.root) as tmp, (Path(tmp) / "snapshot").open("x+b") as snapshot:
+        with tempfile.TemporaryFile(dir=self.root) as snapshot:
             writer = DigestWriter(snapshot)
             with open_snapshot_source(doc.local) as source:
                 shutil.copyfileobj(source, writer)
@@ -237,10 +228,7 @@ class FileWatcher(QThread):
                     raise ValueError("Удалённый путь больше не указывает на обычный файл.")
                 return sftp.putfo(snapshot, path, file_size=size, confirm=True)
 
-            if isinstance(self.client, NativeTransport):
-                attrs = self.client.upload(path, snapshot.name)
-            else:
-                attrs = self.client.run(send)
+            attrs = self.client.run(send)
         doc.version = version
         doc.digest = writer.digest.digest()
         doc.last_error = None
