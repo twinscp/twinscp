@@ -1,0 +1,98 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['**']
+
+permissions: {}
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust GNU, Qt 6.8.3 and MinGW 13.1
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          $aqt = Join-Path $env:RUNNER_TEMP 'aqt.exe'
+          Invoke-WebRequest -Uri 'https://github.com/miurahr/aqtinstall/releases/download/v3.3.0/aqt_x64.exe' -OutFile $aqt
+          if ((Get-FileHash -LiteralPath $aqt -Algorithm SHA256).Hash -ne '4f74d4c95c464d238d7e17ec2d9b7f22a7c333f0f5270a62584e2b47fc765150') {
+              throw 'Unexpected aqtinstall SHA-256'
+          }
+          $qtRoot = Join-Path $env:RUNNER_TEMP 'TwinSCP\Qt'
+          & $aqt install-qt windows desktop 6.8.3 win64_mingw -O $qtRoot --modules qtimageformats
+          & $aqt install-tool windows desktop tools_mingw1310 qt.tools.win64_mingw1310 -O $qtRoot
+
+      - name: Build and launch the packaged client
+        shell: pwsh
+        env:
+          TWINSCP_TOOLS: ${{ runner.temp }}\TwinSCP
+        run: .\scripts\release.ps1 -SmokeTest
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            target/dist/TwinSCP-*-windows-x64.zip
+            target/dist/TwinSCP-*-windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: release
+
+      - name: Verify the Windows archive
+        working-directory: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(TwinSCP-*-windows-x64.zip)
+          [[ ${#archives[@]} == 1 ]] || { echo 'Expected exactly one ZIP' >&2; exit 1; }
+          zip=${archives[0]}
+          [[ "$zip" =~ ^TwinSCP-[0-9][0-9A-Za-z.+-]*-windows-x64\.zip$ ]]
+          expected=$(<"$zip.sha256")
+          [[ "${expected%$'\r'}" == "$(sha256sum -- "$zip")" ]] || { echo 'SHA-256 mismatch' >&2; exit 1; }
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+
+      - name: Publish ZIP and checksum on the tag
+        working-directory: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if assets=$(gh release view --json assets --jq '.assets[].name' -- "$GITHUB_REF_NAME"); then
+            if grep -Fxq "$ZIP" <<< "$assets" && grep -Fxq "$ZIP.sha256" <<< "$assets"; then
+              echo 'Both assets are already published.'
+              exit 0
+            fi
+            gh release upload -- "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256"
+          else
+            gh release create --verify-tag --generate-notes --title "TwinSCP $GITHUB_REF_NAME" \
+              -- "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256"
+          fi

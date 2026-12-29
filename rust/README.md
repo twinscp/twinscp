@@ -67,6 +67,21 @@ Test-Path "$env:TWINSCP_TOOLS\Qt\Tools\mingw1310_64\bin\g++.exe"
 
 Для запуска на другом компьютере распакуйте весь ZIP в отдельную папку и откройте `TwinSCP.exe`. Устанавливать Qt, Rust или Python не требуется.
 
+#### Публикация в GitHub Releases
+
+[Windows release](../.github/workflows/release-windows.yml) запускается при отправке нового тега любого имени в GitHub. Обычные коммиты в ветке, перемещение и удаление тегов сборку не запускают. Версия в имени ZIP берётся из `[workspace.package]` в корневом `Cargo.toml`. Перед выпуском обновите её и `Cargo.lock`, зафиксируйте изменения и создайте тег на коммите с workflow.
+
+Например, для версии `0.1.0` и репозитория GitHub с именем `origin` выполните
+
+```powershell
+git tag -a v0.1.0 -m "TwinSCP 0.1.0"
+git push origin refs/tags/v0.1.0
+```
+
+На Windows workflow устанавливает Rust GNU, Qt и MinGW, запускает `scripts/release.ps1 -SmokeTest` и передаёт ZIP и `.zip.sha256` в отдельное задание. Оно сверяет SHA-256 и создаёт GitHub Release для отправленного тега. Если релиз уже существует, workflow добавляет файлы к нему. При повторном запуске уже опубликованная пара файлов сохраняется.
+
+Для публикации используется встроенный `GITHUB_TOKEN`. Право `contents: write` получает только задание публикации. В репозитории должны быть включены GitHub Actions и разрешена запись в Releases.
+
 ### Linux и macOS
 
 Установите стабильный Rust, компилятор C++17 и совместимый Qt 6 с модулями Qt Core, Gui, Network, Qml, Quick, Quick Controls, Layouts и инструментами разработки QML. При необходимости задайте `QMAKE` полным путём к qmake из комплекта Qt 6. Для запуска используйте `cargo run --locked -p twinscp`. Графический клиент проверен на Windows. Адаптер Secret Service отдельно проверен в Linux с GNOME Keyring. Для macOS проверена компиляция модуля хранилища через `cargo check --target aarch64-apple-darwin`, запуск с Keychain ещё не проверялся.
