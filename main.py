@@ -8,6 +8,7 @@ from core.session_store import Store
 from core.settings import expire_copies
 from ui.native_storage import NativeStore
 from ui.main_window import MainWindow
+from ui.native_workspace import WorkspaceHost
 
 
 def apply_input_style(app):
@@ -65,7 +66,7 @@ def main():
         QMessageBox.critical(None, "TwinSCP — ошибка чтения sessions.json", str(exc))
         return 1
     try:
-        window = MainWindow(store)
+        window = WorkspaceHost(store) if isinstance(store, NativeStore) else MainWindow(store)
     except (OSError, ValueError) as exc:
         QMessageBox.critical(None, "TwinSCP — ошибка чтения settings.json", str(exc))
         return 1
@@ -79,8 +80,12 @@ def main():
     timer.start(3600_000)
     window.settings_changed.connect(cleanup)
     cleanup()
-    window.show()
-    QTimer.singleShot(0, window.manager)
+    if isinstance(window, WorkspaceHost):
+        app.setQuitOnLastWindowClosed(False)
+        window.start()
+    else:
+        window.show()
+        QTimer.singleShot(0, window.manager)
     return app.exec()
 
 

@@ -182,6 +182,15 @@ class CommanderPane(QWidget):
         self.address.setText(self.folder)
         self.render()
 
+    def failed(self, message):
+        self.summary.setText(message)
+        if self.folder:
+            self.address.setText(self.folder)
+
+    def current_entry(self):
+        row = self.tree.currentItem()
+        return row.entry if row else None
+
     def render(self, preserve=False):
         tree = self.tree
         current = tree.currentItem().text(0) if preserve and tree.currentItem() else None

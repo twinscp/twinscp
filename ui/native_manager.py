@@ -167,8 +167,5 @@ class ManagerHost(QObject):
             except OSError as exc:
                 QMessageBox.warning(window, "Системное хранилище", str(exc))
             QMessageBox.warning(window, "TwinSCP", "Не удалось открыть менеджер сессий Rust/Qt.")
-        elif self.session:
-            window.open_session(self.session)
-            return
-        if not window.tabs.count():
-            window.close()
+            self.session = None
+        window.manager_finished(self.session)

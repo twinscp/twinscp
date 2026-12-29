@@ -14,6 +14,64 @@ QtObject {
     }
 
     property ImportPaths paths: ImportPaths {}
+    property var sent: ({})
+    property Workspace workspace: Workspace {
+        connectHost: false
+        onRequest: data => test.sent = data
+    }
+
+    function frame(rows) {
+        // The same ArrayBuffer conversion as a QByteArray, with ASCII test data.
+        const text = JSON.stringify(rows);
+        const bytes = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; ++i)
+            bytes[i] = text.charCodeAt(i);
+        return bytes.buffer;
+    }
+
+    function checkWorkspace() {
+        const w = workspace;
+        const file = (name, size) => ({name: name, size: size, mode: 33188, modified: 0,
+                                        date: "", hidden: false, permissions_known: true});
+        for (const id of [1, 2]) {
+            w.receive({op: "open", tab: id, name: "site", tooltip: "SFTP", protocol: "SFTP",
+                       localPath: "", remotePath: ""}, null);
+            w.receive({op: "listing", tab: id, remote: false, revision: 1, path: "/local", parent: true},
+                      frame([file("10.txt", 37), file("2.txt", 15), file(".hidden", 7)]));
+            w.receive({op: "listing", tab: id, remote: true, revision: 3, path: "/remote", parent: false},
+                      frame([file("remote.txt", 4)]));
+        }
+        check(w.count === 2 && w.page.tab === 2, "two live pages");
+        check(w.page.local.width > 200 && w.page.local.height > 100, "split layout");
+        const local = w.page.local;
+        check(local.model.summary === "Папок: 0    Файлов: 2", "hidden filter");
+        local.model.choose(1, false, false, false);
+        local.model.choose(2, true, false, false);
+        w.page.action(5);
+        check(sent.tab === 2 && sent.selection.selected.join() === "0,1" && sent.destination === 3,
+              "selected identities and destination revision");
+        w.receive({op: "settings", hidden: true, swap: true, natural: true, bytes: true, view: true}, null);
+        check(w.page.server.x < local.x && local.model.summary === "Папок: 0    Файлов: 3", "swap and hidden");
+        check(local.selection().selected.join() === "1,0", "preserve selection across natural sort");
+        w.page.serverActive = true;
+        w.cycle(false);
+        check(w.page.tab === 1 && !w.page.serverActive, "independent active sides");
+        w.receive({op: "status", tab: 2, message: "copy", percent: 42, busy: true, unsent: ""}, null);
+        check(!w.page.busy, "background progress stays on the correct tab");
+        w.cycle(true);
+        check(w.page.serverActive && w.page.percent === 42 && w.page.local === local, "restore tab state");
+        w.move(1, 0);
+        check(w.page.tab === 2 && w.page.local === local, "drag does not recreate panels");
+        w.page.server.activate(true);
+        check(sent.key === 3 && sent.remote && sent.revision === 3, "double click viewer");
+        w.closeTab(1);
+        w.receive({op: "status", tab: 1, message: "stale"}, null);
+        check(w.page.message === "copy" && sent.op === "close", "late completion ignored");
+        w.close();
+        check(sent.op === "exit" && sent.order.join() === "2" && w.visible, "wait for disconnects");
+        w.receive({op: "bye"}, null);
+        check(!w.visible, "acknowledged shutdown");
+    }
     property int step: 0
     property SessionManager manager: SessionManager {
         onPendingChanged: if (!pending) Qt.callLater(test.advance)
@@ -114,6 +172,7 @@ QtObject {
 
     function run() {
         try {
+            checkWorkspace();
             const form = editor.contentItem;
             const digits = find(form, "octal");
             check(digits.text === "4755", "initial mode");

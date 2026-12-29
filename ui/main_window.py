@@ -2,6 +2,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Protocol
 
 from PySide6.QtCore import QThreadPool, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -17,12 +18,14 @@ from core.transfers import copy_batch
 from ui.chmod_dialog import ChmodDialog
 from ui.commander_pane import ACTIONS, CommanderPane, file_size
 from ui.native_dialogs import open_native
-from ui.native_manager import ManagerHost
-from ui.native_storage import NativeStore
 from ui.session_manager import SessionManager, confirm_host
 from ui.settings_dialog import SettingsDialog, load_preferences
 from ui.viewer_dialog import Preview, ViewerDialog, load_preview
 from ui.worker import Events, Task
+
+
+class ListingTarget(Protocol):
+    def failed(self, message: str) -> None: ...
 
 
 @dataclass
@@ -30,18 +33,20 @@ class Job:
     work: Callable
     title: str
     done: Callable | None = None
-    pane: CommanderPane | None = None
+    pane: ListingTarget | None = None
 
 
-class SessionTab(QWidget):
+class SessionJobs(QWidget):
+    """Shared connection, viewer and transfer lifecycle. No tab or panel widgets."""
     closed = Signal()
     status = Signal()
     uploaded = Signal(str, object)
     edit_error = Signal(str)
 
-    def __init__(self, session, settings, last_folders=("", "")):
+    def __init__(self, session, settings):
         super().__init__()
         self.client = create_client(session, settings)
+        self.settings = settings
         self.editor = None
         self.unsent = []
         self.pool = QThreadPool(self)
@@ -57,41 +62,21 @@ class SessionTab(QWidget):
         self.working = self.closing = False
         self.message = ""
         self.percent = 0
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 0)
-        splitter = self.splitter = QSplitter(Qt.Horizontal)
-        layout.addWidget(splitter)
-        self.left = CommanderPane()
-        self.right = CommanderPane(True, session.protocol)
-        self.active = self.left
-        for pane, other in [(self.left, self.right), (self.right, self.left)]:
-            splitter.addWidget(pane)
-            pane.navigate.connect(lambda path, p=pane: self.load(p, path))
-            pane.switch.connect(other.tree.setFocus)
-            pane.focused.connect(lambda p=pane: self.focus_pane(p))
-            pane.action.connect(lambda key, p=pane: self.operate(key, p))
-        splitter.setSizes([600, 600])
-        splitter.setChildrenCollapsible(False)
-        self.apply_settings(settings)
-        for pane, start, previous in ((self.left, session.local, last_folders[0]),
-                                      (self.right, session.remote, last_folders[1])):
-            pane.address.setText(previous or start)
-            self.load(pane, start, previous=previous)
 
     @property
     def busy(self):
         return self.working or self.transferring
 
-    def focus_pane(self, pane):
-        self.active = pane
+    @property
+    def status_message(self):
+        if self.transferring:
+            return self.copy_message
+        if self.unsent:
+            return f"Не отправлено файлов: {len(self.unsent)}"
+        return self.message
 
-    def apply_settings(self, settings, show_hidden=None):
+    def apply_settings(self, settings):
         self.settings = settings
-        first = self.right if settings.swap_panels else self.left
-        if self.splitter.widget(0) is not first:
-            self.splitter.insertWidget(0, first)
-        for pane in (self.left, self.right):
-            pane.apply_settings(settings, settings.show_hidden if show_hidden is None else show_hidden)
         for viewer in self.findChildren(ViewerDialog):
             viewer.apply_settings(settings)
         if self.editor is not None:
@@ -107,9 +92,15 @@ class SessionTab(QWidget):
 
         def work():
             if remote:
-                return self.client.run(lambda channel: Files(channel).listing(path, previous=previous))
-            return Files().listing(path, previous=previous)
+                result = self.client.run(lambda channel: Files(channel).listing(path, previous=previous))
+            else:
+                result = Files().listing(path, previous=previous)
+            return self.prepare_listing(result)
         self.enqueue(Job(work, "Чтение каталога…", pane.show_listing, pane))
+
+    @staticmethod
+    def prepare_listing(result):
+        return result
 
     def advance(self):
         if self.working:
@@ -180,13 +171,11 @@ class SessionTab(QWidget):
             else:
                 self.message = "Подключение отменено"
                 if pane:
-                    pane.summary.setText(self.message)
+                    pane.failed(self.message)
         elif error:
             self.message = str(error) or type(error).__name__
             if pane:
-                pane.summary.setText("Ошибка чтения каталога")
-                if pane.folder:
-                    pane.address.setText(pane.folder)
+                pane.failed("Ошибка чтения каталога")
             QMessageBox.warning(self, "TwinSCP — ошибка", self.message)
         elif self.job.done:
             self.message = "Готово"
@@ -220,12 +209,12 @@ class SessionTab(QWidget):
         self.status.emit()
 
     def open_file(self, pane, view):
-        item = pane.tree.currentItem()
-        if not item or not stat.S_ISREG(item.entry.mode):
+        entry = pane.current_entry()
+        if not entry or not stat.S_ISREG(entry.mode):
             self.message = "Выберите обычный файл"
             self.status.emit()
             return
-        path = pane.path.join(pane.folder, item.entry.name)
+        path = pane.path.join(pane.folder, entry.name)
         if view:
             client = self.client if pane.remote else None
             self.enqueue(Job(lambda: load_preview(path, client), "Открытие файла…",
@@ -240,14 +229,13 @@ class SessionTab(QWidget):
             self.editor.start()
         self.editor.edit(path, pane.remote)
 
-    def chmod(self, pane):
-        item = pane.tree.currentItem()
-        if not (pane.remote and item and item.entry.name != ".."
-                and (item.entry.directory or stat.S_ISREG(item.entry.mode))):
+    def change_mode(self, pane, entry):
+        if not (pane.remote and entry and entry.name != ".."
+                and (entry.directory or stat.S_ISREG(entry.mode))):
             self.message = "Выберите файл или каталог на сервере"
             self.status.emit()
             return
-        path = pane.path.join(pane.folder, item.entry.name)
+        path = pane.path.join(pane.folder, entry.name)
 
         def display(mode):
             if mode is not None:
@@ -267,8 +255,7 @@ class SessionTab(QWidget):
         self.enqueue(Job(lambda: self.client.run(lambda ch: permissions(ch, path)),
                          "Чтение прав…", display))
 
-    def operate(self, key, pane=None):
-        pane = pane or self.active
+    def perform(self, key, pane, *, value=None, confirmed=False):
         if self.closing:
             return
         if key in (3, 4):
@@ -296,12 +283,15 @@ class SessionTab(QWidget):
         if key in (6, 7):
             multiple = key == 6 and len(names) > 1
             label = "Каталог назначения" if multiple else "Новое имя или путь"
-            value, ok = QInputDialog.getText(self, ACTIONS[key],
-                                             label if key == 6 else "Имя папки",
-                                             text=names[0] if key == 6 and not multiple else "")
-            if not ok or not value:
+            if value is None:
+                value, ok = QInputDialog.getText(self, ACTIONS[key],
+                                                 label if key == 6 else "Имя папки",
+                                                 text=names[0] if key == 6 and not multiple else "")
+                if not ok:
+                    return
+            if not value:
                 return
-        if key == 8:
+        if key == 8 and not confirmed:
             prompt = f"Удалить из {src} без возможности восстановления?\n" + "\n".join(names[:10])
             if len(names) > 10:
                 prompt += f"\n… Всего: {len(names)}"
@@ -328,6 +318,51 @@ class SessionTab(QWidget):
 
         self.pending.append(Job(work, ACTIONS[key]))
         self.load(pane, pane.folder)
+
+
+class SessionTab(SessionJobs):
+    """Original Widgets presentation used by the direct Python launcher."""
+
+    def __init__(self, session, settings, last_folders=("", "")):
+        super().__init__(session, settings)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 0)
+        splitter = self.splitter = QSplitter(Qt.Horizontal)
+        layout.addWidget(splitter)
+        self.left = CommanderPane()
+        self.right = CommanderPane(True, session.protocol)
+        self.active = self.left
+        for pane, other in [(self.left, self.right), (self.right, self.left)]:
+            splitter.addWidget(pane)
+            pane.navigate.connect(lambda path, p=pane: self.load(p, path))
+            pane.switch.connect(other.tree.setFocus)
+            pane.focused.connect(lambda p=pane: self.focus_pane(p))
+            pane.action.connect(lambda key, p=pane: self.operate(key, p))
+        splitter.setSizes([600, 600])
+        splitter.setChildrenCollapsible(False)
+        self.apply_settings(settings)
+        for pane, start, previous in ((self.left, session.local, last_folders[0]),
+                                      (self.right, session.remote, last_folders[1])):
+            pane.address.setText(previous or start)
+            self.load(pane, start, previous=previous)
+
+    def focus_pane(self, pane):
+        self.active = pane
+
+    def apply_settings(self, settings, show_hidden=None):
+        first = self.right if settings.swap_panels else self.left
+        if self.splitter.widget(0) is not first:
+            self.splitter.insertWidget(0, first)
+        for pane in (self.left, self.right):
+            pane.apply_settings(settings, settings.show_hidden if show_hidden is None else show_hidden)
+        super().apply_settings(settings)
+
+    def operate(self, key, pane=None):
+        self.perform(key, pane or self.active)
+
+    def chmod(self, pane):
+        item = pane.tree.currentItem()
+        SessionJobs.change_mode(self, pane, item.entry if item else None)
 
 
 class MainWindow(QMainWindow):
@@ -399,10 +434,6 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(sequence), self).activated.connect(slot)
 
     def manager(self):
-        if isinstance(self.store, NativeStore):
-            if not self.findChild(ManagerHost):
-                ManagerHost(self).start()
-            return
         dialog = SessionManager(self.store, self, settings=self.settings)
         dialog.settings_requested.connect(lambda: self.configure(dialog))
         dialog.editor.global_proxy_settings.clicked.connect(lambda: self.configure(dialog, proxy=True))
@@ -467,13 +498,12 @@ class MainWindow(QMainWindow):
 
     def update_status(self):
         page = self.tabs.currentWidget()
-        message = page.message if page else "Ctrl+N — новая сессия"
+        message = page.status_message if page else "Ctrl+N — новая сессия"
         self.send.setVisible(bool(page and page.unsent))
         if page and page.unsent:
             self.send.setToolTip("\n".join(page.unsent))
-            message = f"Не отправлено файлов: {len(page.unsent)}"
         if not self.notice.isActive():
-            self.statusBar().showMessage(page.copy_message if page and page.transferring else message)
+            self.statusBar().showMessage(message)
         self.bar.setVisible(bool(page and page.busy))
         if page:
             self.bar.setRange(0, 100 if page.percent else 0)

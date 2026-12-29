@@ -6,6 +6,9 @@
 )]
 mod bridge;
 
+#[path = "../src/commander.rs"]
+mod commander;
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},

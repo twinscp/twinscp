@@ -1,4 +1,5 @@
 mod bridge;
+mod commander;
 
 use std::{
     env, fs, io,
@@ -113,6 +114,10 @@ fn run_qml(
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     if let Some(arg) = args.next() {
+        if arg == "--workspace" {
+            run_qml("qrc:/qt/qml/TwinSCP/qml/Workspace.qml", &QMap::default())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if arg == "--manager" {
             run_qml(
                 "qrc:/qt/qml/TwinSCP/qml/SessionManager.qml",
@@ -138,7 +143,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // The Widgets application still owns the keyring, connections and tabs.
+    // The Python service owns the keyring, connections and editor workers.
     let python = if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
